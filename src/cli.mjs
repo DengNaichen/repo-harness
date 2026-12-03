@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { getPackageVersion, resolveInitConfig } from "./config.mjs";
 import { initRepository } from "./init.mjs";
 import { bootstrapGitHub } from "./github.mjs";
+import { formatSyncReport, syncRepository } from "./sync.mjs";
 import { verifyRepository } from "./verify.mjs";
 
 function printHelp() {
@@ -14,6 +15,7 @@ Initialize GitHub repositories with multi-agent concurrency guardrails:
 
 Usage:
   repo-harness init [dir] [options]
+  repo-harness sync [dir] [options]
   repo-harness github [dir] [options]
   repo-harness verify [dir]
   repo-harness version
@@ -31,6 +33,17 @@ Options for 'init':
   --configure-github       Also run 'repo-harness github' after scaffolding
   --dry-run                Show planned file operations without writing
   --force                  Overwrite unmanaged existing files
+
+Options for 'sync':
+  --dry-run                Preview module/ownership/contract/arch/upgrade plan (default)
+  --apply                  Apply deterministic updates safely (preserves user edits)
+  --check                  Exit non-zero if drift, cycles, or arch violations exist (CI gate)
+  --upgrade                Upgrade untouched managed scripts/hooks to current plugin version
+  --ratchet-baseline       Freeze current arch violations into baseline and prune resolved ones
+  --check-github           Compare live GitHub Ruleset & labels against local harness config
+  --fix-github             Reconcile drifted GitHub Ruleset & labels when combined with --apply
+  --json                   Output structured JSON report
+  --force                  Overwrite locally modified managed files
 
 Options for 'github':
   --repo <owner/name>      GitHub repo slug override
@@ -64,6 +77,13 @@ function parseFlags(args) {
 		const key = token.slice(2);
 		const booleanFlags = new Set([
 			"dry-run",
+			"apply",
+			"check",
+			"upgrade",
+			"ratchet-baseline",
+			"check-github",
+			"fix-github",
+			"json",
 			"force",
 			"git-init",
 			"configure-github",
@@ -168,6 +188,25 @@ export async function main(argv) {
 				);
 			}
 			return 0;
+		}
+
+		if (command === "sync") {
+			const report = syncRepository(targetDir, {
+				apply: Boolean(flags.apply),
+				check: Boolean(flags.check),
+				upgrade: Boolean(flags.upgrade),
+				ratchetBaseline: Boolean(flags["ratchet-baseline"]),
+				checkGitHub: Boolean(flags["check-github"]),
+				fixGitHub: Boolean(flags["fix-github"]),
+				repo: flags.repo,
+				force: Boolean(flags.force),
+			});
+			if (flags.json) {
+				process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+			} else {
+				process.stdout.write(formatSyncReport(report));
+			}
+			return report.ok ? 0 : 1;
 		}
 
 		if (command === "github") {

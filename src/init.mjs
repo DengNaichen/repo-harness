@@ -34,7 +34,7 @@ import {
 	renderPrTemplate,
 } from "./templates/docs.mjs";
 
-function buildGitignoreEntries(config) {
+export function buildGitignoreEntries(config) {
 	const entries = [
 		".DS_Store",
 		".worktrees/",
@@ -56,10 +56,10 @@ function buildGitignoreEntries(config) {
 	return entries;
 }
 
-function renderHarnessManifest(config) {
+export function renderHarnessManifest(config, managedChecksums = {}) {
 	const manifest = {
 		_managedBy: "repo-harness",
-		schemaVersion: 1,
+		schemaVersion: 2,
 		harnessVersion: config.harnessVersion,
 		repoName: config.repoName,
 		projectSlug: config.projectSlug,
@@ -68,79 +68,88 @@ function renderHarnessManifest(config) {
 		stacks: config.stacks,
 		layout: config.layout,
 		stackDirs: config.stackDirs,
+		modules: config.modules,
 		runtime: config.runtime,
 		contracts: config.contracts,
+		contractConsumers: config.contractConsumers ?? [],
+		customEdges: config.customEdges ?? {},
 		github: {
 			mode: config.githubMode,
 			requiredCheck: "CI Result",
 		},
+		managedChecksums,
 	};
 	return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
-export function initRepository(config) {
-	const opts = { dryRun: config.dryRun, force: config.force };
-	const execOpts = { ...opts, executable: true };
-	const root = config.targetDir;
-	const results = [];
-
-	// 1. Metadata & Entrypoints
-	results.push(writeManagedFile(root, ".agents/harness.json", renderHarnessManifest(config), opts));
-	results.push(writeManagedFile(root, "AGENTS.md", renderAgentsMd(config), opts));
-	results.push(ensureSymlink(root, "CLAUDE.md", "AGENTS.md", opts));
-	results.push(ensureSymlink(root, "GEMINI.md", "AGENTS.md", opts));
-	results.push(mergeGitignore(root, buildGitignoreEntries(config), opts));
-
-	// 2. Wall 1: Worktree & Runtime Isolation
-	results.push(writeManagedFile(root, ".agents/skills/git-workflow/SKILL.md", renderGitWorkflowSkill(config), opts));
-	results.push(writeManagedFile(root, ".agents/skills/git-workflow/scripts/new-worktree", renderNewWorktreeScript(), execOpts));
-	results.push(writeManagedFile(root, ".agents/skills/git-workflow/scripts/setup-worktree", renderSetupWorktreeScript(config), execOpts));
-	results.push(writeManagedFile(root, ".agents/skills/git-workflow/scripts/finish-branch", renderFinishBranchScript(), execOpts));
-	results.push(writeManagedFile(root, ".agents/skills/git-workflow/scripts/worktree-runtime.mjs", renderWorktreeRuntimeScript(config), execOpts));
+export function buildManagedFileSpecs(config) {
+	const hooks = renderGitHooks(config);
+	const specs = [
+		{ path: "AGENTS.md", content: renderAgentsMd(config), executable: false },
+		{ path: ".agents/skills/git-workflow/SKILL.md", content: renderGitWorkflowSkill(config), executable: false },
+		{ path: ".agents/skills/git-workflow/scripts/new-worktree", content: renderNewWorktreeScript(), executable: true },
+		{ path: ".agents/skills/git-workflow/scripts/setup-worktree", content: renderSetupWorktreeScript(config), executable: true },
+		{ path: ".agents/skills/git-workflow/scripts/finish-branch", content: renderFinishBranchScript(), executable: true },
+		{ path: ".agents/skills/git-workflow/scripts/worktree-runtime.mjs", content: renderWorktreeRuntimeScript(config), executable: true },
+		{ path: ".claude/settings.json", content: renderClaudeSettings(), executable: false },
+		{ path: ".codex/environments/environment.toml", content: renderCodexEnvironment(config), executable: false },
+		{ path: ".codex/hooks.json", content: renderCodexHooks(), executable: false },
+		{ path: ".cursor/worktrees.json", content: renderCursorWorktrees(), executable: false },
+		{ path: ".agents/ownership.json", content: renderOwnershipJson(config), executable: false },
+		{ path: ".github/CODEOWNERS", content: renderCodeownersContent(config), executable: false },
+		{ path: "scripts/render-codeowners.mjs", content: renderCodeownersScript(), executable: true },
+		{ path: "scripts/write-scope-guard.mjs", content: renderWriteScopeGuardScript(), executable: true },
+		{ path: ".agents/arch-rules.json", content: renderArchRulesJson(config), executable: false },
+		{ path: "scripts/validate-harness.mjs", content: renderValidateHarnessScript(), executable: true },
+		{ path: ".githooks/commit-msg", content: hooks.commitMsg, executable: true },
+		{ path: ".githooks/pre-commit", content: hooks.preCommit, executable: true },
+		{ path: ".githooks/pre-push", content: hooks.prePush, executable: true },
+		{ path: "scripts/ci-changes.py", content: renderCiChangesScript(config), executable: true },
+		{ path: ".github/workflows/ci.yml", content: renderGitHubWorkflow(config), executable: false },
+		{ path: ".github/ISSUE_TEMPLATE/task.md", content: renderIssueTemplate(config), executable: false },
+		{ path: ".github/pull_request_template.md", content: renderPrTemplate(), executable: false },
+		{ path: ".agents/skills/github-issue/SKILL.md", content: renderGitHubIssueSkill(), executable: false },
+		{ path: ".agents/skills/orchestration/SKILL.md", content: renderOrchestrationSkill(config), executable: false },
+	];
 
 	if (config.runtime === "docker") {
-		results.push(writeManagedFile(root, "docker-compose.worktree.yml", renderDockerComposeWorktree(config), opts));
+		specs.push({ path: "docker-compose.worktree.yml", content: renderDockerComposeWorktree(config), executable: false });
 	}
-
-	// 3. Host integrations (Claude Code, Codex, Cursor)
-	results.push(writeManagedFile(root, ".claude/settings.json", renderClaudeSettings(), opts));
-	results.push(ensureSymlink(root, ".claude/skills", "../.agents/skills", opts));
-	results.push(writeManagedFile(root, ".codex/environments/environment.toml", renderCodexEnvironment(config), opts));
-	results.push(writeManagedFile(root, ".codex/hooks.json", renderCodexHooks(), opts));
-	results.push(writeManagedFile(root, ".cursor/worktrees.json", renderCursorWorktrees(), opts));
-
-	// 4. Wall 2A: Shared Contract Read-Only, Ownership & Architecture Guards
-	results.push(writeManagedFile(root, ".agents/ownership.json", renderOwnershipJson(config), opts));
-	results.push(writeManagedFile(root, ".github/CODEOWNERS", renderCodeownersContent(config), opts));
-	results.push(writeManagedFile(root, "scripts/render-codeowners.mjs", renderCodeownersScript(), execOpts));
-	results.push(writeManagedFile(root, "scripts/write-scope-guard.mjs", renderWriteScopeGuardScript(), execOpts));
-	results.push(writeManagedFile(root, ".agents/arch-rules.json", renderArchRulesJson(config), opts));
-
 	if (config.stacks.includes("python")) {
-		results.push(writeManagedFile(root, "scripts/check-architecture-py.py", renderArchCheckPython(), execOpts));
+		specs.push({ path: "scripts/check-architecture-py.py", content: renderArchCheckPython(), executable: true });
 	}
 	if (config.stacks.includes("ts")) {
-		results.push(writeManagedFile(root, "scripts/check-architecture-ts.mjs", renderArchCheckTs(), execOpts));
+		specs.push({ path: "scripts/check-architecture-ts.mjs", content: renderArchCheckTs(), executable: true });
 	}
 	if (config.stacks.includes("go")) {
-		results.push(writeManagedFile(root, "scripts/check-architecture-go.py", renderArchCheckGo(), execOpts));
+		specs.push({ path: "scripts/check-architecture-go.py", content: renderArchCheckGo(), executable: true });
+	}
+	return specs;
+}
+
+export function initRepository(config) {
+	const opts = { dryRun: config.dryRun, force: config.force };
+	const root = config.targetDir;
+	const results = [];
+	const checksums = {};
+
+	for (const spec of buildManagedFileSpecs(config)) {
+		const res = writeManagedFile(root, spec.path, spec.content, { ...opts, executable: spec.executable });
+		results.push(res);
+		if (res.action === "created" || res.action === "updated" || res.action === "unchanged") {
+			checksums[spec.path] = res.checksum;
+		}
 	}
 
-	results.push(writeManagedFile(root, "scripts/validate-harness.mjs", renderValidateHarnessScript(), execOpts));
+	results.push(ensureSymlink(root, "CLAUDE.md", "AGENTS.md", opts));
+	results.push(ensureSymlink(root, "GEMINI.md", "AGENTS.md", opts));
+	results.push(ensureSymlink(root, ".claude/skills", "../.agents/skills", opts));
+	results.push(mergeGitignore(root, buildGitignoreEntries(config), opts));
 
-	// 5. Git Hooks
-	const hooks = renderGitHooks(config);
-	results.push(writeManagedFile(root, ".githooks/commit-msg", hooks.commitMsg, execOpts));
-	results.push(writeManagedFile(root, ".githooks/pre-commit", hooks.preCommit, execOpts));
-	results.push(writeManagedFile(root, ".githooks/pre-push", hooks.prePush, execOpts));
-
-	// 6. Wall 2B: GitHub Actions CI (with merge_group + CI Result), Issue/PR templates, Skills
-	results.push(writeManagedFile(root, "scripts/ci-changes.py", renderCiChangesScript(config), execOpts));
-	results.push(writeManagedFile(root, ".github/workflows/ci.yml", renderGitHubWorkflow(config), opts));
-	results.push(writeManagedFile(root, ".github/ISSUE_TEMPLATE/task.md", renderIssueTemplate(config), opts));
-	results.push(writeManagedFile(root, ".github/pull_request_template.md", renderPrTemplate(), opts));
-	results.push(writeManagedFile(root, ".agents/skills/github-issue/SKILL.md", renderGitHubIssueSkill(), opts));
-	results.push(writeManagedFile(root, ".agents/skills/orchestration/SKILL.md", renderOrchestrationSkill(config), opts));
+	const sortedChecksums = Object.fromEntries(Object.entries(checksums).sort(([a], [b]) => a.localeCompare(b)));
+	results.unshift(
+		writeManagedFile(root, ".agents/harness.json", renderHarnessManifest(config, sortedChecksums), opts),
+	);
 
 	return results;
 }

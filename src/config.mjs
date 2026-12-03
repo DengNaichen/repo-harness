@@ -4,7 +4,7 @@ import { basename, join, resolve } from "node:path";
 
 export const SUPPORTED_STACKS = ["python", "ts", "go"];
 export const SUPPORTED_RUNTIMES = ["none", "ports", "docker"];
-export const SUPPORTED_GITHUB_MODES = ["auto", "native", "local-guard"];
+export const SUPPORTED_GITHUB_MODES = ["auto", "native", "native-merge-queue", "native-strict-pr", "local-guard"];
 export const SUPPORTED_LAYOUTS = ["single", "monorepo"];
 
 export function getPackageVersion() {
@@ -26,7 +26,6 @@ function tryCommand(command, args, cwd) {
 
 export function parseGitHubRemote(remoteUrl) {
 	if (!remoteUrl) return null;
-	// Supports git@github.com:owner/repo.git, https://github.com/owner/repo(.git), ssh://git@github.com/owner/repo.git
 	const match = remoteUrl.match(/github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/);
 	if (!match) return null;
 	return { owner: match[1], name: match[2], slug: `${match[1]}/${match[2]}` };
@@ -139,7 +138,6 @@ export function resolveStackDirs(stacks, layout, dirOverrides = {}) {
 		}
 	}
 
-	// Ensure distinct directories in monorepo layout
 	const seen = new Map();
 	for (const stack of stacks) {
 		const dir = dirs[stack];
@@ -151,10 +149,31 @@ export function resolveStackDirs(stacks, layout, dirOverrides = {}) {
 	return dirs;
 }
 
-export function buildDomains(stacks, stackDirs, layout, ownerHandle) {
+export function moduleIdFor(dir, stack) {
+	if (!dir || dir === ".") return stack;
+	return dir
+		.replace(/^\/+|\/+$/g, "")
+		.replace(/[^A-Za-z0-9_-]+/g, "-")
+		.toLowerCase();
+}
+
+export function buildModulesFromStackDirs(stacks, stackDirs) {
+	return stacks.map((stack) => {
+		const dir = stackDirs[stack] ?? ".";
+		const manifestName = stack === "go" ? "go.mod" : stack === "python" ? "pyproject.toml" : "package.json";
+		return {
+			id: moduleIdFor(dir, stack),
+			stack,
+			dir,
+			manifest: dir === "." ? manifestName : `${dir}/${manifestName}`,
+		};
+	});
+}
+
+export function buildDomainsFromModules(modules, layout, ownerHandle) {
 	const domains = {};
-	if (layout === "single" && stacks.length === 1 && stackDirs[stacks[0]] === ".") {
-		const stack = stacks[0];
+	if (layout === "single" && modules.length === 1 && modules[0].dir === ".") {
+		const stack = modules[0].stack;
 		if (stack === "go") {
 			domains.app = { paths: ["cmd/**", "internal/**", "pkg/**", "go.mod", "go.sum"], owners: [ownerHandle] };
 		} else if (stack === "python") {
@@ -163,12 +182,11 @@ export function buildDomains(stacks, stackDirs, layout, ownerHandle) {
 			domains.app = { paths: ["src/**", "tests/**", "package.json", "tsconfig*.json"], owners: [ownerHandle] };
 		}
 	} else {
-		for (const stack of stacks) {
-			const dir = stackDirs[stack];
-			const domainName = dir === "." ? stack : dir.replaceAll("/", "-");
+		for (const mod of modules) {
+			const domainName = mod.id;
 			domains[domainName] = {
-				stack,
-				paths: dir === "." ? ["src/**"] : [`${dir}/**`],
+				stack: mod.stack,
+				paths: mod.dir === "." ? ["src/**"] : [`${mod.dir}/**`],
 				owners: [ownerHandle],
 			};
 		}
@@ -194,6 +212,10 @@ export function buildDomains(stacks, stackDirs, layout, ownerHandle) {
 		owners: [ownerHandle],
 	};
 	return domains;
+}
+
+export function buildDomains(stacks, stackDirs, layout, ownerHandle) {
+	return buildDomainsFromModules(buildModulesFromStackDirs(stacks, stackDirs), layout, ownerHandle);
 }
 
 export function resolveInitConfig(targetDir, options = {}) {
@@ -232,6 +254,7 @@ export function resolveInitConfig(targetDir, options = {}) {
 
 	const dirOverrides = parseDirOverrides(options.dirs);
 	const stackDirs = resolveStackDirs(stacks, layout, dirOverrides);
+	const modules = options.modules ?? buildModulesFromStackDirs(stacks, stackDirs);
 
 	let ownerHandle = (options.owner || meta.ownerHandle || "@owner").trim();
 	if (!ownerHandle.startsWith("@")) {
@@ -243,10 +266,12 @@ export function resolveInitConfig(targetDir, options = {}) {
 	const projectSlug = repoName.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "app";
 
 	const contracts = options.contracts
-		? options.contracts.split(",").map((s) => s.trim()).filter(Boolean)
+		? Array.isArray(options.contracts)
+			? options.contracts
+			: options.contracts.split(",").map((s) => s.trim()).filter(Boolean)
 		: ["contracts/**"];
 
-	const domains = buildDomains(stacks, stackDirs, layout, ownerHandle);
+	const domains = options.domains ?? buildDomainsFromModules(modules, layout, ownerHandle);
 
 	return {
 		harnessVersion: getPackageVersion(),
@@ -258,9 +283,12 @@ export function resolveInitConfig(targetDir, options = {}) {
 		stacks,
 		layout,
 		stackDirs,
+		modules,
 		runtime,
 		githubMode,
 		contracts,
+		contractConsumers: options.contractConsumers ?? [],
+		customEdges: options.customEdges ?? {},
 		domains,
 		dryRun: Boolean(options.dryRun),
 		force: Boolean(options.force),
