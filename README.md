@@ -13,7 +13,10 @@ GitHub 多 Agent 并发工程护栏初始化插件，适配 **Claude Code**、**
    - **Write-Scope Guard 机械拦截**：并行 worker 注入 `AGENT_SCOPE=<domain>` 时，`scripts/write-scope-guard.mjs` 同时挂在 `PreToolUse` hook 与 `.githooks/pre-commit`，直接拒绝越界写入和未授权的契约修改（改契约须先走 `AGENT_SCOPE=contracts` 的前置 PR）；
    - **架构分层静态检查**：按栈生成零外部依赖的边界检查器（Python AST、TypeScript import 扫描、Go `go list`），规则统一写在 `.agents/arch-rules.json`；
    - **GitHub Merge Queue CI**：`.github/workflows/ci.yml` 同时监听 `pull_request`、`merge_group`、`push: main`，经 `scripts/ci-changes.py` 按改动路由并在唯一聚合门禁 **`CI Result`** 收口；
-   - **一键远端配置 + Free 私有仓自动降级**：`repo-harness github` 通过 `gh api` 自动建 `main` Ruleset + Merge Queue + 标准 Labels；若检测到 GitHub Free 私有仓不支持 Rulesets，自动切换为 `local-guard`（`.githooks/pre-push` + `finish-branch --merge-serialized <pr>`）。
+   - **一键远端配置 + 三级平台自动适配**：`repo-harness github` 通过 `gh api` 自动探测并适配仓库档位：
+     - **Tier 1 (`native-merge-queue`)**：Organization Public / Team / Enterprise 仓 → 启用 `main` Ruleset + 原生 **Merge Queue**（`SQUASH` / `ALLGREEN`）+ 必过 `CI Result`；
+     - **Tier 2 (`native-strict-pr`)**：个人 Public / Pro 仓（GitHub Merge Queue 仅限 Org）→ 启用 `main` Ruleset + 服务端强制分支与最新 `main` 同步（`strict_required_status_checks_policy`）+ 必过 `CI Result`；
+     - **Tier 3 (`local-guard`)**：GitHub Free 私有仓 → 自动降级为 `.githooks/pre-push` + `finish-branch --merge-serialized <pr>` 本地串行合流兜底。
 
 ---
 
