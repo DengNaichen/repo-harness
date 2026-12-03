@@ -1,0 +1,31 @@
+# repo-harness:managed
+# Auto-rendered from .agents/ownership.json via scripts/render-codeowners.mjs.
+# Do not edit manually; update .agents/ownership.json and rerun scripts/render-codeowners.mjs.
+
+* @DengNaichen
+
+# Shared Contracts (read-only during parallel agent work; requires Contract PR)
+/contracts/ @DengNaichen
+
+# Domain Ownership Boundaries
+# domain: app
+/src/ @DengNaichen
+/tests/ @DengNaichen
+/package.json @DengNaichen
+/tsconfig*.json @DengNaichen
+# domain: infra
+/.github/ @DengNaichen
+/.githooks/ @DengNaichen
+/.agents/ @DengNaichen
+/.claude/ @DengNaichen
+/.codex/ @DengNaichen
+/.cursor/ @DengNaichen
+/scripts/ @DengNaichen
+/docker/ @DengNaichen
+/docker-compose*.yml @DengNaichen
+/Makefile @DengNaichen
+# domain: docs
+/docs/ @DengNaichen
+/README.md @DengNaichen
+/ROADMAP.md @DengNaichen
+/AGENTS.md @DengNaichen

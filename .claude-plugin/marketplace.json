@@ -1,0 +1,15 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "repo-harness",
+  "description": "repo-harness 的 Claude Code marketplace",
+  "owner": {
+    "name": "DengNaichen"
+  },
+  "plugins": [
+    {
+      "name": "repo-harness",
+      "source": "./",
+      "description": "GitHub 多 Agent 工程护栏初始化插件（Worktree 隔离 + 共享契约只读 + CODEOWNERS 写边界 + Merge Queue CI）"
+    }
+  ]
+}

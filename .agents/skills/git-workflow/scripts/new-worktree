@@ -1,0 +1,106 @@
+#!/usr/bin/env sh
+# repo-harness:managed
+set -eu
+
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(git -C "$script_dir" rev-parse --show-toplevel)
+
+usage() {
+	printf '%s
+' "usage: .agents/skills/git-workflow/scripts/new-worktree <branch> [--base <ref>] [--no-setup]" >&2
+	exit 2
+}
+
+fail() {
+	printf 'new-worktree: %s
+' "$1" >&2
+	exit 1
+}
+
+branch=""
+base=""
+base_given=0
+run_setup=1
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--base)
+			[ "$#" -ge 2 ] || usage
+			base=$2
+			base_given=1
+			shift 2
+			;;
+		--no-setup)
+			run_setup=0
+			shift
+			;;
+		-*) usage ;;
+		*)
+			[ -z "$branch" ] || usage
+			branch=$1
+			shift
+			;;
+	esac
+done
+[ -n "$branch" ] || usage
+
+normalized=$(git -C "$repo_root" check-ref-format --branch "$branch" 2>/dev/null) || fail "invalid branch name: $branch"
+[ "$normalized" = "$branch" ] || fail "invalid branch name: $branch"
+case "$branch" in
+	main|master) fail "refusing to create a feature worktree for default branch '$branch'" ;;
+esac
+
+worktree_list=$(git -C "$repo_root" worktree list --porcelain)
+primary=$(printf '%s
+' "$worktree_list" | sed -n '1s/^worktree //p')
+[ -n "$primary" ] || fail "cannot determine primary checkout from git worktree list"
+
+slug=$(printf '%s' "$branch" | tr '/' '-')
+target="$primary/.worktrees/$slug"
+[ ! -e "$target" ] && [ ! -L "$target" ] || fail "target path already exists: $target"
+mkdir -p "$primary/.worktrees"
+
+if git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
+	[ "$base_given" -eq 0 ] || fail "branch $branch already exists; --base only applies to new branches"
+	if printf '%s
+' "$worktree_list" | grep -Fqx "branch refs/heads/$branch"; then
+		fail "branch $branch is already checked out in another worktree"
+	fi
+	git -C "$repo_root" worktree add "$target" "$branch" >&2
+else
+	if [ "$base_given" -eq 0 ]; then
+		if git -C "$repo_root" remote | grep -Fqx "origin"; then
+			base="origin/main"
+		else
+			base="main"
+		fi
+	fi
+	remote_base=${base#refs/remotes/}
+	fetch_remote=""
+	for remote in $(git -C "$repo_root" remote); do
+		case "$remote_base" in
+			"$remote"/*)
+				[ "${#remote}" -le "${#fetch_remote}" ] || fetch_remote=$remote
+				;;
+		esac
+	done
+	if [ -n "$fetch_remote" ]; then
+		remote_revision=${remote_base#"$fetch_remote"/}
+		fetch_branch=${remote_revision%%[~^:]*}
+		fetch_branch=${fetch_branch%%@\{*}
+		remote_ref="refs/remotes/$fetch_remote/$fetch_branch"
+		git -C "$repo_root" fetch --no-tags "$fetch_remote" 			"+refs/heads/$fetch_branch:$remote_ref" >&2 || fail "git fetch $fetch_remote failed for $base; refusing stale base"
+		base="refs/remotes/$remote_base"
+	fi
+	git -C "$repo_root" rev-parse --verify --quiet --end-of-options "$base^{commit}" >/dev/null || fail "base ref not found: $base"
+	git -C "$repo_root" worktree add --no-track -b "$branch" "$target" "$base" >&2 || fail "git worktree add failed for $target"
+fi
+
+if [ "$run_setup" -eq 1 ]; then
+	if ! (cd "$target" && .agents/skills/git-workflow/scripts/setup-worktree --if-needed) >&2; then
+		printf '%s
+' "new-worktree: created $target, but setup failed; fix the cause and rerun setup-worktree." >&2
+		exit 1
+	fi
+fi
+printf '%s
+' "$target"

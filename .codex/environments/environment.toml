@@ -1,0 +1,9 @@
+# repo-harness:managed
+version = 1
+name = "repo-harness"
+
+[setup]
+script = "./.agents/skills/git-workflow/scripts/setup-worktree"
+
+[setup.darwin]
+script = "./.agents/skills/git-workflow/scripts/setup-worktree"

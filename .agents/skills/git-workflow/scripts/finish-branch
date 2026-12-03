@@ -1,0 +1,120 @@
+#!/usr/bin/env sh
+# repo-harness:managed
+set -eu
+
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(git -C "$script_dir" rev-parse --show-toplevel)
+primary=$(git -C "$repo_root" worktree list --porcelain | sed -n '1s/^worktree //p')
+
+usage() {
+	cat >&2 <<'EOF'
+usage:
+  finish-branch <branch> [--dry-run] [--skip-remote]
+  finish-branch --merge-serialized <pr-number> [--method squash|rebase|merge]
+EOF
+	exit 2
+}
+
+fail() {
+	printf 'finish-branch: %s
+' "$1" >&2
+	exit 1
+}
+
+if [ "${1:-}" = "--merge-serialized" ]; then
+	shift
+	pr_number=${1:-}
+	[ -n "$pr_number" ] || usage
+	shift
+	method="squash"
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--method) method=${2:-}; shift 2 ;;
+			*) usage ;;
+		esac
+	done
+	branch=$(git -C "$repo_root" rev-parse --abbrev-ref HEAD)
+	[ "$branch" != "main" ] && [ "$branch" != "HEAD" ] || fail "must run --merge-serialized from a feature branch worktree"
+	[ -z "$(git -C "$repo_root" status --porcelain)" ] || fail "working tree is dirty; commit or clean before serialized merge"
+	command -v gh >/dev/null 2>&1 || fail "gh CLI is required for --merge-serialized"
+
+	git -C "$repo_root" fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+	git -C "$repo_root" rebase origin/main || fail "rebase onto origin/main failed; resolve conflicts and retry"
+
+	node "$repo_root/scripts/validate-harness.mjs"
+	node "$repo_root/scripts/render-codeowners.mjs" --check
+
+	head_sha=$(git -C "$repo_root" rev-parse HEAD)
+	git -C "$repo_root" push --force-with-lease origin "$branch"
+	gh pr merge "$pr_number" "--$method" --match-head-commit "$head_sha" --delete-branch
+	printf 'Merged PR #%s (%s) after rebase onto latest origin/main.
+' "$pr_number" "$head_sha"
+	exit 0
+fi
+
+branch=""
+dry_run=0
+skip_remote=0
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--dry-run) dry_run=1; shift ;;
+		--skip-remote) skip_remote=1; shift ;;
+		-*) usage ;;
+		*) [ -z "$branch" ] || usage; branch=$1; shift ;;
+	esac
+done
+[ -n "$branch" ] || usage
+[ "$branch" != "main" ] && [ "$branch" != "master" ] || fail "refusing to delete default branch '$branch'"
+
+slug=$(printf '%s' "$branch" | tr '/' '-')
+wt_path=$(git -C "$primary" worktree list --porcelain | awk -v b="refs/heads/$branch" '
+	/^worktree / { p = substr($0, 10) }
+	/^branch /   { if (substr($0, 8) == b) print p }
+')
+
+if [ -n "$wt_path" ] && [ "$wt_path" = "$primary" ]; then
+	fail "branch $branch is checked out in the primary checkout; switch primary to main first"
+fi
+
+if [ -n "$wt_path" ] && [ -n "$(git -C "$wt_path" status --porcelain)" ]; then
+	fail "worktree $wt_path has uncommitted changes; refusing to discard"
+fi
+
+merged=0
+if git -C "$primary" show-ref --verify --quiet "refs/heads/$branch"; then
+	if git -C "$primary" merge-base --is-ancestor "refs/heads/$branch" refs/remotes/origin/main 2>/dev/null 		|| git -C "$primary" merge-base --is-ancestor "refs/heads/$branch" refs/heads/main 2>/dev/null; then
+		merged=1
+	elif command -v gh >/dev/null 2>&1; then
+		pr_state=$(gh pr list --head "$branch" --state merged --json number --jq 'length' 2>/dev/null || printf '0')
+		[ "$pr_state" -gt 0 ] 2>/dev/null && merged=1
+	fi
+	[ "$merged" -eq 1 ] || fail "cannot confirm branch '$branch' is merged (neither ancestor of main nor merged GitHub PR)"
+fi
+
+if [ "$dry_run" -eq 1 ]; then
+	printf '[dry-run] branch=%s worktree=%s merged=%s
+' "$branch" "${wt_path:-<none>}" "$merged"
+	exit 0
+fi
+
+if [ -n "$wt_path" ]; then
+	if [ -f "$primary/.agents/skills/git-workflow/scripts/worktree-runtime.mjs" ]; then
+		node "$primary/.agents/skills/git-workflow/scripts/worktree-runtime.mjs" clean "$wt_path" || true
+	fi
+	rm -f "$wt_path/.harness-worktree-deps.sha256"
+	git -C "$primary" worktree remove "$wt_path"
+fi
+
+if git -C "$primary" show-ref --verify --quiet "refs/heads/$branch"; then
+	git -C "$primary" branch -D "$branch"
+fi
+
+if [ "$skip_remote" -eq 0 ] && git -C "$primary" remote | grep -Fqx "origin"; then
+	if git -C "$primary" ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+		git -C "$primary" push origin --delete "$branch" || true
+	fi
+	git -C "$primary" fetch --prune origin
+fi
+
+printf 'Cleaned up branch %s (slug %s).
+' "$branch" "$slug"

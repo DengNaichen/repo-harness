@@ -1,0 +1,38 @@
+#!/usr/bin/env sh
+# repo-harness:managed
+set -eu
+
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(git -C "$script_dir" rev-parse --show-toplevel)
+
+mode=${1:-}
+case "$mode" in
+	"" | --if-needed) ;;
+	*) printf '%s
+' "usage: setup-worktree [--if-needed]" >&2; exit 2 ;;
+esac
+
+if [ -d "$repo_root/.githooks" ]; then
+	git -C "$repo_root" config core.hooksPath .githooks
+fi
+
+# runtime isolation disabled (--runtime none)
+
+stamp_file="$repo_root/.harness-worktree-deps.sha256"
+current_stamp=$(node "$repo_root/.agents/skills/git-workflow/scripts/worktree-runtime.mjs" dependency-stamp)
+deps_changed=1
+if [ -f "$stamp_file" ] && [ "$(cat "$stamp_file")" = "$current_stamp" ]; then
+	deps_changed=0
+fi
+
+if [ -f "$repo_root/package-lock.json" ] && command -v npm >/dev/null 2>&1; then
+	if [ "$mode" != "--if-needed" ] || [ "$deps_changed" -eq 1 ] || [ ! -d "$repo_root/node_modules" ]; then
+		npm ci --prefix "$repo_root"
+	fi
+fi
+
+if [ "$deps_changed" -eq 1 ] || [ ! -f "$stamp_file" ]; then
+	printf '%s
+' "$current_stamp" >"$stamp_file"
+	chmod 600 "$stamp_file"
+fi

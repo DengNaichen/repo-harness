@@ -1,0 +1,15 @@
+{
+  "name": "repo-harness",
+  "interface": {
+    "displayName": "repo-harness"
+  },
+  "plugins": [
+    {
+      "name": "repo-harness",
+      "source": {
+        "source": "local",
+        "path": "./"
+      }
+    }
+  ]
+}

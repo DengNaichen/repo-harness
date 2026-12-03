@@ -1,0 +1,120 @@
+# repo-harness
+
+GitHub 多 Agent 并发工程护栏初始化插件，适配 **Claude Code**、**Codex**、**Antigravity (`agy`)** 与 **Cursor**，支持 **Python**、**TypeScript**、**Go**（单栈与 Monorepo）。
+
+用一条命令给空仓库或新建 GitHub 仓库同时立起多 Agent 并行开发的两道防线：
+
+1. **第一道防线 — Worktree 与运行时隔离**
+   - 统一把功能分支收拢在 `.worktrees/<branch-slug>`（`new-worktree` / `setup-worktree` / `finish-branch`）；
+   - `worktree-runtime.mjs` 为每个次级 worktree 派生稳定 `worktree-id` 和独占槽位（`1..999`），自动分配独立端口（`API_PORT`、`WEB_PORT`、`POSTGRES_PORT`）、独立 `DATA_DIR`、Docker Compose 项目名与 owner labels，支持一键回收与孤儿 GC；
+   - 自动接入 Claude Code（`SessionStart` / `PreToolUse` / `WorktreeRemove`）、Codex（`environment.toml` / `hooks.json`）、Cursor（`worktrees.json`）。
+2. **第二道防线 — 共享契约只读 + 写边界硬锁 + Merge Queue 串行合流**
+   - **Shared Contract 只读区**：在 `.agents/ownership.json` 声明 `contracts` 与各 `domains`，自动渲染 `.github/CODEOWNERS` 并校验零漂移；
+   - **Write-Scope Guard 机械拦截**：并行 worker 注入 `AGENT_SCOPE=<domain>` 时，`scripts/write-scope-guard.mjs` 同时挂在 `PreToolUse` hook 与 `.githooks/pre-commit`，直接拒绝越界写入和未授权的契约修改（改契约须先走 `AGENT_SCOPE=contracts` 的前置 PR）；
+   - **架构分层静态检查**：按栈生成零外部依赖的边界检查器（Python AST、TypeScript import 扫描、Go `go list`），规则统一写在 `.agents/arch-rules.json`；
+   - **GitHub Merge Queue CI**：`.github/workflows/ci.yml` 同时监听 `pull_request`、`merge_group`、`push: main`，经 `scripts/ci-changes.py` 按改动路由并在唯一聚合门禁 **`CI Result`** 收口；
+   - **一键远端配置 + Free 私有仓自动降级**：`repo-harness github` 通过 `gh api` 自动建 `main` Ruleset + Merge Queue + 标准 Labels；若检测到 GitHub Free 私有仓不支持 Rulesets，自动切换为 `local-guard`（`.githooks/pre-push` + `finish-branch --merge-serialized <pr>`）。
+
+---
+
+## 安装
+
+### 作为 Agent 插件安装
+
+| 工具 | 安装命令 |
+| --- | --- |
+| Claude Code | `/plugin marketplace add DengNaichen/repo-harness`，再 `/plugin install repo-harness@repo-harness` |
+| Codex | `codex plugin marketplace add DengNaichen/repo-harness`，再 `codex plugin add repo-harness@repo-harness` |
+| Antigravity (`agy`) | `agy plugin install https://github.com/DengNaichen/repo-harness` |
+| Cursor | `git clone https://github.com/DengNaichen/repo-harness ~/.cursor/plugins/local/repo-harness`，然后 Reload Window |
+
+### 作为本地 CLI 使用（Node.js >= 20，零外部依赖）
+
+```sh
+git clone https://github.com/DengNaichen/repo-harness ~/Developer/repo-harness
+ln -s ~/Developer/repo-harness/bin/repo-harness ~/.local/bin/repo-harness
+```
+
+---
+
+## 快速上手
+
+### 1. 初始化单栈仓库（Python / TypeScript / Go）
+
+```sh
+# Python 项目
+repo-harness init /path/to/my-py-repo --stacks python --runtime ports --git-init
+
+# TypeScript 项目
+repo-harness init /path/to/my-ts-repo --stacks ts --runtime ports --git-init
+
+# Go 项目
+repo-harness init /path/to/my-go-repo --stacks go --runtime ports --git-init
+```
+
+### 2. 初始化多栈 Monorepo（含 Docker 运行时隔离）
+
+```sh
+repo-harness init /path/to/my-app \
+  --stacks go,ts \
+  --dirs go=backend,ts=frontend \
+  --runtime docker \
+  --owner @DengNaichen \
+  --git-init
+```
+
+### 3. 本地自检与远端 GitHub Ruleset / Merge Queue 配置
+
+```sh
+# 激活仓库共享 Git hooks
+git -C /path/to/my-app config core.hooksPath .githooks
+
+# 验证入口、CODEOWNERS 一致性、写边界守卫、hooks 语法、CI 路由与架构检查
+repo-harness verify /path/to/my-app
+
+# 预览并应用远端 GitHub Ruleset + Merge Queue + Labels
+repo-harness github /path/to/my-app --dry-run
+repo-harness github /path/to/my-app
+```
+
+---
+
+## 并行多 Agent 日常用法
+
+```sh
+# 1. 若任务涉及共享契约，先开 Contract PR 合入 main
+wt_contract=$(.agents/skills/git-workflow/scripts/new-worktree contract/add-user-field)
+# 在 $wt_contract 中设置 AGENT_SCOPE=contracts 修改 contracts/** 并提 PR 入 Merge Queue
+
+# 2. 契约合入后，并行创建隔离 worktree 并按域锁死写权限
+wt_be=$(.agents/skills/git-workflow/scripts/new-worktree feat/101-backend)
+wt_fe=$(.agents/skills/git-workflow/scripts/new-worktree feat/102-frontend)
+
+# Worker A（后端）：AGENT_SCOPE=backend  -> 越界改 frontend/ 或 contracts/ 会被 hook 直接拦截
+# Worker B（前端）：AGENT_SCOPE=frontend -> 越界改 backend/ 或 contracts/ 会被 hook 直接拦截
+```
+
+---
+
+## 生成文件一览
+
+| 类别 | 生成文件 |
+| --- | --- |
+| 入口与清单 | `AGENTS.md`、`CLAUDE.md`（symlink）、`GEMINI.md`（symlink）、`.agents/harness.json`、`.gitignore` |
+| Worktree 与运行时 | `.agents/skills/git-workflow/{SKILL.md,scripts/{new-worktree,setup-worktree,finish-branch,worktree-runtime.mjs}}`、可选 `docker-compose.worktree.yml` |
+| 宿主集成 | `.claude/{settings.json,skills}`、`.codex/{environments/environment.toml,hooks.json}`、`.cursor/worktrees.json` |
+| 契约与写边界 | `.agents/ownership.json`、`.github/CODEOWNERS`、`scripts/render-codeowners.mjs`、`scripts/write-scope-guard.mjs` |
+| 架构与自检 | `.agents/arch-rules.json`、`scripts/check-architecture-{py.py,ts.mjs,go.py}`、`scripts/validate-harness.mjs` |
+| Git Hooks | `.githooks/{commit-msg,pre-commit,pre-push}` |
+| GitHub CI 与模板 | `.github/workflows/ci.yml`（含 `merge_group` + `CI Result`）、`scripts/ci-changes.py`、`.github/ISSUE_TEMPLATE/task.md`、`.github/pull_request_template.md` |
+| 协作 Skills | `.agents/skills/{git-workflow,github-issue,orchestration}/SKILL.md` |
+
+---
+
+## 开发与测试
+
+```sh
+npm run check
+```
+
+规划中的 `repo-harness sync`（面向已成长仓库的增量同步与升级）见 [ROADMAP.md](ROADMAP.md)。

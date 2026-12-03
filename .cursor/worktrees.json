@@ -1,0 +1,4 @@
+{
+  "_managedBy": "repo-harness",
+  "setup-worktree-unix": "./.agents/skills/git-workflow/scripts/setup-worktree"
+}

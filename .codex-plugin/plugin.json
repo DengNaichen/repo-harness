@@ -1,0 +1,14 @@
+{
+  "name": "repo-harness",
+  "version": "0.1.0",
+  "description": "GitHub 多 Agent 工程护栏初始化插件：为新建/空仓库配置 Worktree 运行时隔离、共享契约只读保护、CODEOWNERS 写路径门禁与 Merge Queue CI（Python / TypeScript / Go）。",
+  "author": {
+    "name": "DengNaichen",
+    "url": "https://github.com/DengNaichen"
+  },
+  "homepage": "https://github.com/DengNaichen/repo-harness",
+  "repository": "https://github.com/DengNaichen/repo-harness",
+  "license": "MIT",
+  "keywords": ["github", "harness", "worktree", "merge-queue", "codeowners", "multi-agent"],
+  "skills": "./skills/"
+}

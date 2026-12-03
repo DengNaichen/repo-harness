@@ -1,0 +1,34 @@
+{
+  "_managedBy": "repo-harness",
+  "schemaVersion": 1,
+  "note": "Declarative dependency layering rules. Update layers as modules grow; forbidden imports fail CI.",
+  "stacks": {
+    "ts": {
+      "dir": ".",
+      "sourceRoots": [
+        "src"
+      ],
+      "layers": {
+        "shared": [],
+        "core": [
+          "shared"
+        ],
+        "domain": [
+          "shared",
+          "core"
+        ],
+        "features": [
+          "shared",
+          "core",
+          "domain"
+        ],
+        "app": [
+          "shared",
+          "core",
+          "domain",
+          "features"
+        ]
+      }
+    }
+  }
+}

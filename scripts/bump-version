@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Set the same version in package.json and every plugin manifest.
+
+Usage: scripts/bump-version [X.Y.Z]
+Without an argument, bumps the minor version (0.1.0 -> 0.2.0).
+"""
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+MANIFESTS = [
+    "package.json",
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
+    ".antigravity-plugin/plugin.json",
+    ".cursor-plugin/plugin.json",
+]
+VERSION = re.compile(r'("version"\s*:\s*")(\d+)\.(\d+)\.(\d+)(")')
+
+texts = {m: (ROOT / m).read_text(encoding="utf-8") for m in MANIFESTS}
+current = set()
+for name, text in texts.items():
+    found = VERSION.search(text)
+    if not found:
+        sys.exit(f"bump-version: no version field in {name}")
+    current.add(".".join(found.group(2, 3, 4)))
+if len(current) != 1:
+    sys.exit(f"bump-version: manifests disagree on the version: {sorted(current)}")
+old = current.pop()
+
+if len(sys.argv) > 2:
+    sys.exit(__doc__)
+if len(sys.argv) == 2:
+    new = sys.argv[1]
+    if not re.fullmatch(r"\d+\.\d+\.\d+", new):
+        sys.exit(f"bump-version: '{new}' is not X.Y.Z")
+else:
+    major, minor, _ = old.split(".")
+    new = f"{major}.{int(minor) + 1}.0"
+if new == old:
+    sys.exit(f"bump-version: already at {old}")
+
+for name, text in texts.items():
+    (ROOT / name).write_text(VERSION.sub(rf"\g<1>{new}\g<5>", text, count=1), encoding="utf-8")
+print(f"{old} -> {new} in {len(MANIFESTS)} manifests")

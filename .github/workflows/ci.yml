@@ -1,0 +1,103 @@
+# repo-harness:managed
+name: CI
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Cancel superseded PR runs; never cancel merge_group or main pushes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Repository & Harness Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ts: ${{ steps.scope.outputs.ts }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Determine affected stacks
+        id: scope
+        run: python3 scripts/ci-changes.py
+
+      - name: Validate harness entrypoints & ownership
+        run: |
+          node scripts/validate-harness.mjs
+          node scripts/render-codeowners.mjs --check
+          node scripts/write-scope-guard.mjs --self-test
+
+  ts:
+    name: TypeScript
+    needs: changes
+    if: needs.changes.outputs.ts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Architecture boundary check
+        run: node scripts/check-architecture-ts.mjs
+
+      - name: Run TypeScript checks and tests
+        run: |
+          if [ ! -f "package.json" ]; then
+            echo "No package.json yet; architecture check passed."
+            exit 0
+          fi
+          if [ -f "./package-lock.json" ]; then
+            npm ci --prefix "."
+          else
+            npm install --prefix "."
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const { execSync } = require("node:child_process");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const scripts = pkg.scripts || {};
+            const order = scripts.check ? ["check", "test"] : ["lint", "typecheck", "test", "build"];
+            for (const name of order) {
+              if (!scripts[name]) continue;
+              if (name === "test" && scripts.check && scripts.check.includes("npm test")) continue;
+              execSync(`npm --prefix "." run ${name}`, { stdio: "inherit" });
+            }
+          '
+
+  ci-result:
+    name: CI Result
+    if: always()
+    needs: [changes, ts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Aggregate required gate
+        run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "Repository & Harness Checks failed: ${{ needs.changes.result }}" >&2
+            exit 1
+          fi
+          case "${{ needs.ts.result }}" in
+            success|skipped) ;;
+            *) echo "Job 'ts' did not pass: ${{ needs.ts.result }}" >&2; exit 1 ;;
+          esac
+          echo "All required checks succeeded."

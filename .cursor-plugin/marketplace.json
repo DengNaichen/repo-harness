@@ -1,0 +1,16 @@
+{
+  "name": "repo-harness",
+  "owner": {
+    "name": "DengNaichen"
+  },
+  "metadata": {
+    "description": "repo-harness 的单插件 marketplace（Cursor）"
+  },
+  "plugins": [
+    {
+      "name": "repo-harness",
+      "source": "./",
+      "description": "GitHub 多 Agent 工程护栏初始化插件（Worktree 隔离 + 共享契约只读 + CODEOWNERS 写边界 + Merge Queue CI）"
+    }
+  ]
+}

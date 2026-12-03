@@ -1,0 +1,35 @@
+#!/usr/bin/env sh
+# repo-harness:managed
+set -eu
+
+[ "${SKIP_HOOKS:-0}" != "1" ] || exit 0
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+has_code_push=0
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+	[ -n "${local_ref:-}" ] || continue
+	if [ "$remote_ref" = "refs/heads/main" ]; then
+		if [ "$local_sha" = "$ZERO_SHA" ]; then
+			printf 'pre-push: refusing to delete remote main branch.\n' >&2
+			exit 1
+		fi
+		if [ "${ALLOW_MAIN_PUSH:-0}" != "1" ]; then
+			printf 'pre-push: direct push to main is blocked. Open a feature branch + PR instead.\n' >&2
+			printf '  Worktree helper: .agents/skills/git-workflow/scripts/new-worktree <type>/<name>\n' >&2
+			printf '  Emergency override: ALLOW_MAIN_PUSH=1 git push origin main\n' >&2
+			exit 1
+		fi
+	fi
+	if [ "$local_sha" != "$ZERO_SHA" ]; then
+		has_code_push=1
+	fi
+done
+
+[ "$has_code_push" -eq 1 ] || exit 0
+
+node "$repo_root/scripts/validate-harness.mjs"
+node "$repo_root/scripts/render-codeowners.mjs" --check
+node "$repo_root/scripts/check-architecture-ts.mjs"

@@ -1,0 +1,55 @@
+{
+  "_managedBy": "repo-harness",
+  "schemaVersion": 1,
+  "defaultOwner": "@DengNaichen",
+  "contracts": {
+    "description": "Read-only shared contracts during parallel agent runs. Modify via a dedicated Contract PR with AGENT_SCOPE=contracts.",
+    "paths": [
+      "contracts/**"
+    ],
+    "owners": [
+      "@DengNaichen"
+    ]
+  },
+  "domains": {
+    "app": {
+      "paths": [
+        "src/**",
+        "tests/**",
+        "package.json",
+        "tsconfig*.json"
+      ],
+      "owners": [
+        "@DengNaichen"
+      ]
+    },
+    "infra": {
+      "paths": [
+        ".github/**",
+        ".githooks/**",
+        ".agents/**",
+        ".claude/**",
+        ".codex/**",
+        ".cursor/**",
+        "scripts/**",
+        "docker/**",
+        "docker-compose*.yml",
+        "Makefile"
+      ],
+      "owners": [
+        "@DengNaichen"
+      ]
+    },
+    "docs": {
+      "paths": [
+        "docs/**",
+        "README.md",
+        "ROADMAP.md",
+        "AGENTS.md"
+      ],
+      "owners": [
+        "@DengNaichen"
+      ]
+    }
+  }
+}

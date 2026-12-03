@@ -1,0 +1,22 @@
+#!/usr/bin/env sh
+# repo-harness:managed
+set -eu
+
+[ "${SKIP_HOOKS:-0}" != "1" ] || exit 0
+msg_file=$1
+first_line=$(head -n 1 "$msg_file" | tr -d '\r')
+
+case "$first_line" in
+	"Merge "*|"Revert "*|"fixup! "*|"squash! "*) exit 0 ;;
+esac
+
+if [ "${#first_line}" -gt 72 ]; then
+	printf 'commit-msg: first line exceeds 72 chars (%d): %s\n' "${#first_line}" "$first_line" >&2
+	exit 1
+fi
+
+if ! printf '%s\n' "$first_line" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .+'; then
+	printf 'commit-msg: must follow Conventional Commits "<type>(<scope>): <subject>"\n' >&2
+	printf '  got: %s\n' "$first_line" >&2
+	exit 1
+fi

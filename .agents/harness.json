@@ -1,0 +1,24 @@
+{
+  "_managedBy": "repo-harness",
+  "schemaVersion": 1,
+  "harnessVersion": "0.1.0",
+  "repoName": "repo-harness",
+  "projectSlug": "repo-harness",
+  "repoSlug": "DengNaichen/repo-harness",
+  "ownerHandle": "@DengNaichen",
+  "stacks": [
+    "ts"
+  ],
+  "layout": "single",
+  "stackDirs": {
+    "ts": "."
+  },
+  "runtime": "none",
+  "contracts": [
+    "contracts/**"
+  ],
+  "github": {
+    "mode": "auto",
+    "requiredCheck": "CI Result"
+  }
+}

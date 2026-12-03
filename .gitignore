@@ -1,0 +1,12 @@
+# >>> repo-harness managed >>>
+.DS_Store
+.worktrees/
+.env
+.env.local
+.env.worktree
+.harness-data/
+.harness-worktree-deps.sha256
+node_modules/
+dist/
+*.tsbuildinfo
+# <<< repo-harness managed <<<
