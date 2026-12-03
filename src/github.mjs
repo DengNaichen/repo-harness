@@ -24,6 +24,45 @@ export function buildMainRulesetPayload(options = {}) {
 	const approvals = Number.isInteger(options.approvals) ? options.approvals : 0;
 	const requireCodeowners = Boolean(options.requireCodeowners);
 	const requiredCheck = options.requiredCheck || "CI Result";
+	const includeMergeQueue = options.includeMergeQueue !== false;
+
+	const rules = [
+		{ type: "deletion" },
+		{ type: "non_fast_forward" },
+		{
+			type: "pull_request",
+			parameters: {
+				required_approving_review_count: approvals,
+				dismiss_stale_reviews_on_push: true,
+				require_code_owner_review: requireCodeowners,
+				require_last_push_approval: false,
+				required_review_thread_resolution: false,
+			},
+		},
+		{
+			type: "required_status_checks",
+			parameters: {
+				strict_required_status_checks_policy: true,
+				do_not_enforce_on_create: false,
+				required_status_checks: [{ context: requiredCheck }],
+			},
+		},
+	];
+
+	if (includeMergeQueue) {
+		rules.push({
+			type: "merge_queue",
+			parameters: {
+				merge_method: "SQUASH",
+				max_entries_to_build: 5,
+				min_entries_to_merge: 1,
+				max_entries_to_merge: 5,
+				min_entries_to_merge_wait_minutes: 1,
+				grouping_strategy: "ALLGREEN",
+				check_response_timeout_minutes: 30,
+			},
+		});
+	}
 
 	return {
 		name: RULESET_NAME,
@@ -35,40 +74,7 @@ export function buildMainRulesetPayload(options = {}) {
 				exclude: [],
 			},
 		},
-		rules: [
-			{ type: "deletion" },
-			{ type: "non_fast_forward" },
-			{
-				type: "pull_request",
-				parameters: {
-					required_approving_review_count: approvals,
-					dismiss_stale_reviews_on_push: true,
-					require_code_owner_review: requireCodeowners,
-					require_last_push_approval: false,
-					required_review_thread_resolution: false,
-				},
-			},
-			{
-				type: "required_status_checks",
-				parameters: {
-					strict_required_status_checks_policy: true,
-					do_not_enforce_on_create: false,
-					required_status_checks: [{ context: requiredCheck }],
-				},
-			},
-			{
-				type: "merge_queue",
-				parameters: {
-					merge_method: "SQUASH",
-					max_entries_to_build: 5,
-					min_entries_to_merge: 1,
-					max_entries_to_merge: 5,
-					min_entries_to_merge_wait_minutes: 1,
-					grouping_strategy: "ALLGREEN",
-					check_response_timeout_minutes: 30,
-				},
-			},
-		],
+		rules,
 	};
 }
 
@@ -114,8 +120,16 @@ function updateHarnessGitHubMode(targetDir, mode, dryRun) {
 	writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 }
 
-function isPlanLimitationError(stderr) {
-	return /upgrade to github pro|plan|not enabled for this repository|403|422|merge_queue|rulesets/i.test(stderr);
+function combinedError(res) {
+	return `${res.stderr || ""}\n${res.stdout || ""}`.trim();
+}
+
+function isMergeQueueUnsupported(text) {
+	return /merge_queue|merge queue/i.test(text) && /422|invalid rule|not supported|organization/i.test(text);
+}
+
+function isPlanLimitationError(text) {
+	return /upgrade to github pro|plan|not enabled for this repository|403|422|rulesets/i.test(text);
 }
 
 export function bootstrapGitHub(targetDir, options = {}) {
@@ -135,18 +149,21 @@ export function bootstrapGitHub(targetDir, options = {}) {
 	}
 
 	const repoSettings = buildRepoSettingsPayload();
-	const ruleset = buildMainRulesetPayload({
+	const rulesetOptions = {
 		approvals: options.approvals,
 		requireCodeowners: options.requireCodeowners,
 		requiredCheck: harness?.github?.requiredCheck || "CI Result",
-	});
+	};
+	const fullRuleset = buildMainRulesetPayload({ ...rulesetOptions, includeMergeQueue: true });
+	const strictPrRuleset = buildMainRulesetPayload({ ...rulesetOptions, includeMergeQueue: false });
 	const labels = buildStandardLabels(ownership);
 
 	if (options.dryRun) {
 		const preview = {
 			repo: repoSlug,
 			repoSettings,
-			ruleset,
+			ruleset: fullRuleset,
+			personalRepoFallbackRuleset: strictPrRuleset,
 			labels: labels.map((l) => l.name),
 		};
 		return {
@@ -175,7 +192,7 @@ export function bootstrapGitHub(targetDir, options = {}) {
 		return {
 			ok: false,
 			mode: "error",
-			summary: `Failed to update repository settings for ${repoSlug}: ${patchRepo.stderr}`,
+			summary: `Failed to update repository settings for ${repoSlug}: ${combinedError(patchRepo)}`,
 		};
 	}
 
@@ -198,16 +215,17 @@ export function bootstrapGitHub(targetDir, options = {}) {
 		);
 	}
 
-	// 4. Upsert main branch Ruleset + Merge Queue
+	// 4. Inspect existing rulesets
 	const listRes = runGh(["api", `/repos/${repoSlug}/rulesets`], { cwd: absDir });
 	if (!listRes.ok) {
-		if (isPlanLimitationError(listRes.stderr)) {
+		const errText = combinedError(listRes);
+		if (isPlanLimitationError(errText)) {
 			updateHarnessGitHubMode(absDir, "local-guard", false);
 			return {
 				ok: true,
 				mode: "local-guard",
 				summary:
-					`GitHub Rulesets/Merge Queue unavailable on ${repoSlug} (likely Free private repo).\n` +
+					`GitHub Rulesets unavailable on ${repoSlug} (likely Free private repo).\n` +
 					`Switched .agents/harness.json github.mode -> "local-guard".\n` +
 					`Use .githooks/pre-push + finish-branch --merge-serialized <pr> as local Merge Queue fallback.`,
 			};
@@ -215,7 +233,7 @@ export function bootstrapGitHub(targetDir, options = {}) {
 		return {
 			ok: false,
 			mode: "error",
-			summary: `Failed to inspect rulesets on ${repoSlug}: ${listRes.stderr}`,
+			summary: `Failed to inspect rulesets on ${repoSlug}: ${errText}`,
 		};
 	}
 
@@ -230,39 +248,66 @@ export function bootstrapGitHub(targetDir, options = {}) {
 
 	const endpoint = existingId ? `/repos/${repoSlug}/rulesets/${existingId}` : `/repos/${repoSlug}/rulesets`;
 	const method = existingId ? "PUT" : "POST";
-	const applyRuleset = runGh(["api", "--method", method, endpoint, "--input", "-"], {
+
+	// Tier 1: Try full Ruleset including Merge Queue (Organization public / Team / Enterprise)
+	const applyFull = runGh(["api", "--method", method, endpoint, "--input", "-"], {
 		cwd: absDir,
-		input: JSON.stringify(ruleset),
+		input: JSON.stringify(fullRuleset),
 	});
 
-	if (!applyRuleset.ok) {
-		if (isPlanLimitationError(applyRuleset.stderr)) {
-			updateHarnessGitHubMode(absDir, "local-guard", false);
-			return {
-				ok: true,
-				mode: "local-guard",
-				summary:
-					`GitHub Ruleset/Merge Queue rejected on ${repoSlug}: ${applyRuleset.stderr}\n` +
-					`Switched .agents/harness.json github.mode -> "local-guard".\n` +
-					`Use .githooks/pre-push + finish-branch --merge-serialized <pr> as local Merge Queue fallback.`,
-			};
-		}
+	if (applyFull.ok) {
+		updateHarnessGitHubMode(absDir, "native-merge-queue", false);
 		return {
-			ok: false,
-			mode: "error",
-			summary: `Failed to configure Ruleset '${RULESET_NAME}' on ${repoSlug}: ${applyRuleset.stderr}`,
+			ok: true,
+			mode: "native-merge-queue",
+			summary:
+				`Configured GitHub Tier 1 (native-merge-queue) on ${repoSlug}:\n` +
+				`  - Repo merge settings: squash + auto-merge + delete-branch-on-merge\n` +
+				`  - Ruleset '${RULESET_NAME}' (${existingId ? `updated #${existingId}` : "created"}): PR required, strict CI Result, Merge Queue (SQUASH / ALLGREEN)\n` +
+				`  - Synced ${labels.length} standard labels\n` +
+				`  - Updated .agents/harness.json github.mode -> "native-merge-queue"`,
 		};
 	}
 
-	updateHarnessGitHubMode(absDir, "native", false);
+	const fullErr = combinedError(applyFull);
+
+	// Tier 2: Personal public / Pro repo — Merge Queue is Org-only, keep Ruleset with strict up-to-date CI Result!
+	if (isMergeQueueUnsupported(fullErr)) {
+		const applyStrict = runGh(["api", "--method", method, endpoint, "--input", "-"], {
+			cwd: absDir,
+			input: JSON.stringify(strictPrRuleset),
+		});
+		if (applyStrict.ok) {
+			updateHarnessGitHubMode(absDir, "native-strict-pr", false);
+			return {
+				ok: true,
+				mode: "native-strict-pr",
+				summary:
+					`Configured GitHub Tier 2 (native-strict-pr) on ${repoSlug}:\n` +
+					`  - Note: GitHub Merge Queue requires an Organization repo; applied strict up-to-date Ruleset instead\n` +
+					`  - Ruleset '${RULESET_NAME}' (${existingId ? `updated #${existingId}` : "created"}): PR required, branch must be up-to-date with main + CI Result green\n` +
+					`  - Synced ${labels.length} standard labels\n` +
+					`  - Updated .agents/harness.json github.mode -> "native-strict-pr"`,
+			};
+		}
+	}
+
+	// Tier 3: Free private repo — Rulesets unavailable; fall back to local-guard
+	if (isPlanLimitationError(fullErr)) {
+		updateHarnessGitHubMode(absDir, "local-guard", false);
+		return {
+			ok: true,
+			mode: "local-guard",
+			summary:
+				`GitHub Rulesets unavailable on ${repoSlug}: ${fullErr}\n` +
+				`Switched .agents/harness.json github.mode -> "local-guard".\n` +
+				`Use .githooks/pre-push + finish-branch --merge-serialized <pr> as local Merge Queue fallback.`,
+		};
+	}
+
 	return {
-		ok: true,
-		mode: "native",
-		summary:
-			`Configured GitHub native guardrails on ${repoSlug}:\n` +
-			`  - Repo merge settings: squash + auto-merge + delete-branch-on-merge\n` +
-			`  - Ruleset '${RULESET_NAME}' (${existingId ? `updated #${existingId}` : "created"}): PR required, CI Result required, Merge Queue (SQUASH / ALLGREEN)\n` +
-			`  - Synced ${labels.length} standard labels\n` +
-			`  - Updated .agents/harness.json github.mode -> "native"`,
+		ok: false,
+		mode: "error",
+		summary: `Failed to configure Ruleset '${RULESET_NAME}' on ${repoSlug}: ${fullErr}`,
 	};
 }
