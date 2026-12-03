@@ -1,6 +1,6 @@
 {
   "name": "repo-harness",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Initialize GitHub repositories with multi-agent concurrency guardrails: worktree runtime isolation, read-only shared contracts, CODEOWNERS write-scope hooks, and Merge Queue CI (Python / TypeScript / Go).",
   "type": "module",
   "engines": {

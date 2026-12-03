@@ -311,3 +311,83 @@ export function bootstrapGitHub(targetDir, options = {}) {
 		summary: `Failed to configure Ruleset '${RULESET_NAME}' on ${repoSlug}: ${fullErr}`,
 	};
 }
+
+export function inspectGitHubDrift(targetDir, options = {}) {
+	const absDir = resolve(targetDir);
+	const runGh = options.runGh || defaultRunGh;
+	const harness = loadJsonIfExists(join(absDir, ".agents", "harness.json"));
+	const ownership = loadJsonIfExists(join(absDir, ".agents", "ownership.json"));
+	const meta = detectRepoMetadata(absDir);
+	const repoSlug = options.repo || harness?.repoSlug || meta.repoSlug;
+
+	if (!repoSlug || !repoSlug.includes("/")) {
+		return { ok: false, checked: false, drift: ["Cannot determine GitHub repo slug"], repo: "" };
+	}
+
+	const auth = runGh(["auth", "status"], { cwd: absDir });
+	if (!auth.ok) {
+		return { ok: false, checked: false, drift: [`gh CLI not authenticated: ${auth.stderr}`], repo: repoSlug };
+	}
+
+	const drift = [];
+	const expectedMode = harness?.github?.mode || "auto";
+	const expectedCheck = harness?.github?.requiredCheck || "CI Result";
+
+	// 1. Check labels
+	const labelRes = runGh(["label", "list", "--repo", repoSlug, "--json", "name", "--limit", "200"], { cwd: absDir });
+	if (labelRes.ok) {
+		const existingLabels = new Set(JSON.parse(labelRes.stdout || "[]").map((l) => l.name));
+		for (const label of buildStandardLabels(ownership)) {
+			if (!existingLabels.has(label.name)) {
+				drift.push(`missing GitHub label "${label.name}"`);
+			}
+		}
+	} else {
+		drift.push(`failed to list labels: ${combinedError(labelRes)}`);
+	}
+
+	// 2. Check Ruleset
+	if (expectedMode !== "local-guard") {
+		const listRes = runGh(["api", `/repos/${repoSlug}/rulesets`], { cwd: absDir });
+		if (!listRes.ok) {
+			const err = combinedError(listRes);
+			if (isPlanLimitationError(err)) {
+				drift.push(`remote does not support Rulesets, but local github.mode is "${expectedMode}" (expected "local-guard")`);
+			} else {
+				drift.push(`failed to inspect rulesets: ${err}`);
+			}
+		} else {
+			const rulesets = JSON.parse(listRes.stdout || "[]");
+			const match = Array.isArray(rulesets) ? rulesets.find((r) => r.name === RULESET_NAME) : null;
+			if (!match) {
+				drift.push(`missing GitHub Ruleset "${RULESET_NAME}"`);
+			} else {
+				const detailRes = runGh(["api", `/repos/${repoSlug}/rulesets/${match.id}`], { cwd: absDir });
+				if (detailRes.ok) {
+					const detail = JSON.parse(detailRes.stdout || "{}");
+					if (detail.enforcement !== "active") {
+						drift.push(`Ruleset "${RULESET_NAME}" enforcement is "${detail.enforcement}", expected "active"`);
+					}
+					const rules = detail.rules || [];
+					const statusRule = rules.find((r) => r.type === "required_status_checks");
+					const checks = (statusRule?.parameters?.required_status_checks || []).map((c) => c.context);
+					if (!checks.includes(expectedCheck)) {
+						drift.push(`Ruleset "${RULESET_NAME}" does not require status check "${expectedCheck}"`);
+					}
+					const hasMq = rules.some((r) => r.type === "merge_queue");
+					if (expectedMode === "native-merge-queue" && !hasMq) {
+						drift.push(`local github.mode is "native-merge-queue", but Ruleset "${RULESET_NAME}" has no merge_queue rule`);
+					}
+				}
+			}
+		}
+	}
+
+	return {
+		ok: drift.length === 0,
+		checked: true,
+		repo: repoSlug,
+		expectedMode,
+		drift,
+	};
+}

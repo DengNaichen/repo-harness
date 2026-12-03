@@ -104,9 +104,10 @@ printf '%s\n' "$target"
 }
 
 export function renderSetupWorktreeScript(config) {
+	const modules = config.modules ?? config.stacks.map((s) => ({ stack: s, dir: config.stackDirs[s] ?? "." }));
 	const stackInstallBlocks = [];
-	for (const stack of config.stacks) {
-		const dir = config.stackDirs[stack];
+	for (const mod of modules) {
+		const { stack, dir } = mod;
 		const prefix = dir === "." ? "$repo_root" : `$repo_root/${dir}`;
 		if (stack === "go") {
 			stackInstallBlocks.push(`if [ -f "${prefix}/go.mod" ] && command -v go >/dev/null 2>&1; then
@@ -291,6 +292,7 @@ printf 'Cleaned up branch %s (slug %s).\n' "$branch" "$slug"
 }
 
 export function renderWorktreeRuntimeScript(config) {
+	const modules = config.modules ?? config.stacks.map((s) => ({ stack: s, dir: config.stackDirs[s] ?? "." }));
 	const depFiles = [
 		"go.mod",
 		"go.sum",
@@ -299,8 +301,8 @@ export function renderWorktreeRuntimeScript(config) {
 		"package.json",
 		"package-lock.json",
 	];
-	for (const stack of config.stacks) {
-		const dir = config.stackDirs[stack];
+	for (const mod of modules) {
+		const { stack, dir } = mod;
 		if (dir === ".") continue;
 		if (stack === "go") depFiles.push(`${dir}/go.mod`, `${dir}/go.sum`);
 		if (stack === "python") depFiles.push(`${dir}/pyproject.toml`, `${dir}/uv.lock`);

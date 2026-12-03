@@ -1,7 +1,7 @@
 {
   "_managedBy": "repo-harness",
-  "schemaVersion": 1,
-  "harnessVersion": "0.1.0",
+  "schemaVersion": 2,
+  "harnessVersion": "0.2.0",
   "repoName": "repo-harness",
   "projectSlug": "repo-harness",
   "repoSlug": "DengNaichen/repo-harness",
@@ -13,12 +13,50 @@
   "stackDirs": {
     "ts": "."
   },
+  "modules": [
+    {
+      "id": "ts",
+      "stack": "ts",
+      "dir": ".",
+      "manifest": "package.json"
+    }
+  ],
   "runtime": "none",
   "contracts": [
     "contracts/**"
   ],
+  "contractConsumers": [],
+  "customEdges": {},
   "github": {
     "mode": "native-strict-pr",
     "requiredCheck": "CI Result"
+  },
+  "managedChecksums": {
+    ".agents/arch-rules.json": "4600f5fa10d0e0168604dba6585707e3125038370259780f37a099e22dd01d1d",
+    ".agents/ownership.json": "44aec78ffbc3497c29ce8b2a05fc60bfb3bb1ba54ef98fc19eb3cf413efac207",
+    ".agents/skills/git-workflow/scripts/finish-branch": "da2081fea7d966a5ded27f1a4e87b5648dc80b06d0f205f4259fa2a9e6e8afcc",
+    ".agents/skills/git-workflow/scripts/new-worktree": "0106d86e1ac09b342c326302deacb71f31de508f13b4c24c2952e0a8f250e839",
+    ".agents/skills/git-workflow/scripts/setup-worktree": "e31d2ba82b0026d171c17bc007f5ee5ed82e693954486053ed25cb40371021c5",
+    ".agents/skills/git-workflow/scripts/worktree-runtime.mjs": "dfc5ecf456948985061ec7a18bd61a833c71754f1ffd4ca6343285772e313972",
+    ".agents/skills/git-workflow/SKILL.md": "df8c72e3fc5e2fbf820329caaba643a46928340b59513a25bcd633143b72b10f",
+    ".agents/skills/github-issue/SKILL.md": "3001b35c6ca8ad27b8590bc4d9c5239cdf35b8b3e016ab68ce2d3e129ef8a4c4",
+    ".agents/skills/orchestration/SKILL.md": "8e499ef39d008a6e448c4ceca9093b5a3e50e5fad11ebf97afdb80bedfcc71f6",
+    ".claude/settings.json": "cb290764d29351bdf459b328d362053388b4fbd9afa8e3a3a8fea3df4eb5f110",
+    ".codex/environments/environment.toml": "173aabf129499cf1a5ef0b855aac629ac598b0a3bb475b7addbd1206e5664981",
+    ".codex/hooks.json": "8d555f0c599ba015f00bcd22293d57d080b1759c80b5e30b16c2a09821bc8f59",
+    ".cursor/worktrees.json": "840bd1917ffc1e9f56e4c25756df2de2a5842c145912d1cf281a042bd3f2c397",
+    ".githooks/commit-msg": "436c3012626829dcc526a1ccc059226f9f88bba413e4031ef032ce10f911337e",
+    ".githooks/pre-commit": "1c8c271d25a9655c3dbb15ffcec1391864c6c982176df058f2ca038f84212064",
+    ".githooks/pre-push": "b5a5b277ae212f570baad3322ccea84a4cd77ed8db3d766103ecec27d00a662e",
+    ".github/CODEOWNERS": "0b20e9ee3a4d7dec496549146c1fdc7e64b9b1a8f1b209d9b3fc4ca3724ea29c",
+    ".github/ISSUE_TEMPLATE/task.md": "182c5d3b5ad6efad64015ccb59ca6fbdec3ade957a7d2d02cad9b9da9f74421f",
+    ".github/pull_request_template.md": "efc03105f7b381bfc3100e32363e1f2b3342c73d35b48a10ab6be4cd0ce19101",
+    ".github/workflows/ci.yml": "4f64aaa484caaf51c4744e039786d93773ab094dc52c118bbf7eb3f303823ada",
+    "AGENTS.md": "f7c1b424f7b5effb525efad6c42cd3eeb3eb85ef4e92573e59bf3c4baa9794ef",
+    "scripts/check-architecture-ts.mjs": "ab5385e76cd93fff47a3593579c3956f691973383e06f19443e96e35a5adc4cb",
+    "scripts/ci-changes.py": "f0f9934fa6bf2a9a5345d30a1325e41db691d55251beb3b4da10ce50a23a8b4c",
+    "scripts/render-codeowners.mjs": "b098e3456de377ef94052cc7c333bf1f46063d5e16447eaf07cdf27604e760c6",
+    "scripts/validate-harness.mjs": "927d7a3f7f299d4e731397a9f6a0c8e510fd5415cf699a627b40353429ca5406",
+    "scripts/write-scope-guard.mjs": "090c3b86df41134dc1a7252087b51e42ef8a64dedc8a290a42d83ecbbd553d40"
   }
 }

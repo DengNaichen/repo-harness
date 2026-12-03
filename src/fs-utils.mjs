@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
@@ -18,6 +19,10 @@ export const MANAGED_MARKERS = [
 	'"_managedBy": "repo-harness"',
 ];
 
+export function sha256(content) {
+	return createHash("sha256").update(content, "utf8").digest("hex");
+}
+
 export function hasManagedMarker(content) {
 	const head = content.slice(0, 600);
 	return MANAGED_MARKERS.some((marker) => head.includes(marker));
@@ -28,23 +33,39 @@ export function writeManagedFile(rootDir, relPath, content, options = {}) {
 	const executable = Boolean(options.executable);
 	const dryRun = Boolean(options.dryRun);
 	const force = Boolean(options.force);
+	const expectedChecksum = options.expectedChecksums?.[relPath];
 
 	const normalized = content.endsWith("\n") ? content : `${content}\n`;
+	const nextChecksum = sha256(normalized);
 
 	if (existsSync(absPath)) {
 		const stat = lstatSync(absPath);
 		if (stat.isSymbolicLink()) {
 			if (!force) {
-				return { path: relPath, action: "skipped", reason: "existing symlink" };
+				return { path: relPath, action: "skipped", reason: "existing symlink", checksum: nextChecksum };
 			}
 		} else {
 			const existing = readFileSync(absPath, "utf8");
+			const existingChecksum = sha256(existing);
 			if (existing === normalized) {
 				if (!dryRun && executable) chmodSync(absPath, 0o755);
-				return { path: relPath, action: "unchanged" };
+				return { path: relPath, action: "unchanged", checksum: nextChecksum };
 			}
 			if (!force && !hasManagedMarker(existing)) {
-				return { path: relPath, action: "skipped", reason: "user-owned file (use --force to overwrite)" };
+				return {
+					path: relPath,
+					action: "skipped",
+					reason: "user-owned file (use --force to overwrite)",
+					checksum: existingChecksum,
+				};
+			}
+			if (!force && expectedChecksum && existingChecksum !== expectedChecksum) {
+				return {
+					path: relPath,
+					action: "conflict",
+					reason: "managed file was modified locally (checksum mismatch; use --force to overwrite)",
+					checksum: existingChecksum,
+				};
 			}
 		}
 		if (!dryRun) {
@@ -52,7 +73,7 @@ export function writeManagedFile(rootDir, relPath, content, options = {}) {
 			writeFileSync(absPath, normalized, "utf8");
 			if (executable) chmodSync(absPath, 0o755);
 		}
-		return { path: relPath, action: "updated" };
+		return { path: relPath, action: "updated", checksum: nextChecksum };
 	}
 
 	if (!dryRun) {
@@ -60,7 +81,7 @@ export function writeManagedFile(rootDir, relPath, content, options = {}) {
 		writeFileSync(absPath, normalized, "utf8");
 		if (executable) chmodSync(absPath, 0o755);
 	}
-	return { path: relPath, action: "created" };
+	return { path: relPath, action: "created", checksum: nextChecksum };
 }
 
 export function ensureSymlink(rootDir, relPath, target, options = {}) {

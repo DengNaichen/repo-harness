@@ -32,6 +32,8 @@ test("all plugin manifests and package.json agree on version and schema", () => 
 		assert.ok(Array.isArray(data.plugins) && data.plugins.length === 1);
 	}
 
-	const skill = readFileSync(join(ROOT, "skills/repo-init/SKILL.md"), "utf8");
-	assert.match(skill, /^---\nname: repo-init\ndescription: .+\n---/);
+	for (const skillName of ["repo-init", "repo-sync"]) {
+		const skill = readFileSync(join(ROOT, `skills/${skillName}/SKILL.md`), "utf8");
+		assert.match(skill, new RegExp(`^---\\nname: ${skillName}\\ndescription: .+\\n---`));
+	}
 });

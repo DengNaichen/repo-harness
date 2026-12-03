@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // repo-harness:managed
 /**
- * Static TypeScript/JavaScript import layer boundary checker driven by .agents/arch-rules.json.
+ * Static TypeScript/JavaScript import layer/allowlist checker with baseline ratchet.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
@@ -30,6 +30,62 @@ function layerOf(relParts, layerSet) {
 	return null;
 }
 
+function checkModule(cfg) {
+	const base = cfg.dir === "." ? ROOT : join(ROOT, cfg.dir);
+	const layers = cfg.layers ?? {};
+	const allowlist = cfg.allowlist ?? {};
+	const baseline = new Set(cfg.baseline ?? []);
+	const seenBaseline = new Set();
+	const layerSet = new Set([...Object.keys(layers), ...Object.keys(allowlist)]);
+	const violations = [];
+	let scanned = 0;
+
+	for (const srcName of cfg.sourceRoots ?? ["src"]) {
+		const srcRoot = join(base, srcName);
+		for (const file of walk(srcRoot)) {
+			const rel = relative(srcRoot, file).replaceAll("\\", "/");
+			const parts = rel.split("/");
+			const srcLayer = layerOf(parts.slice(0, -1), layerSet);
+			if (!srcLayer) continue;
+			scanned += 1;
+			const allowedSrc = allowlist[srcLayer] ?? layers[srcLayer] ?? [];
+			const allowed = new Set([...allowedSrc, srcLayer]);
+			const repoRel = relative(ROOT, file).replaceAll("\\", "/");
+			const lines = readFileSync(file, "utf8").split("\n");
+			for (let idx = 0; idx < lines.length; idx += 1) {
+				const line = lines[idx];
+				IMPORT_RE.lastIndex = 0;
+				let match;
+				while ((match = IMPORT_RE.exec(line)) !== null) {
+					const spec = match[1] || match[2];
+					if (!spec) continue;
+					let targetLayer = null;
+					if (spec.startsWith(".")) {
+						const resolvedTarget = resolve(dirname(file), spec);
+						const targetRel = relative(srcRoot, resolvedTarget).replaceAll("\\", "/");
+						if (!targetRel.startsWith("..")) {
+							targetLayer = layerOf(targetRel.split("/"), layerSet);
+						}
+					} else if (spec.startsWith("@/")) {
+						targetLayer = layerOf(spec.slice(2).split("/"), layerSet);
+					}
+					if (targetLayer && !allowed.has(targetLayer)) {
+						const edgeKey = `${repoRel}:${srcLayer}->${targetLayer}`;
+						if (baseline.has(edgeKey)) {
+							seenBaseline.add(edgeKey);
+							continue;
+						}
+						violations.push(
+							`${repoRel}:${idx + 1}: layer '${srcLayer}' must not import layer '${targetLayer}' (via '${spec}'). Allowed: ${[...allowed].sort().join(", ")}`,
+						);
+					}
+				}
+			}
+		}
+	}
+	return { violations, scanned, staleCount: baseline.size - seenBaseline.size };
+}
+
 const rules = JSON.parse(readFileSync(RULES_PATH, "utf8"));
 const cfg = rules.stacks?.ts;
 if (!cfg) {
@@ -37,52 +93,20 @@ if (!cfg) {
 	process.exit(0);
 }
 
-const base = cfg.dir === "." ? ROOT : join(ROOT, cfg.dir);
-const layers = cfg.layers ?? {};
-const layerSet = new Set(Object.keys(layers));
-const violations = [];
-let scanned = 0;
-
-for (const srcName of cfg.sourceRoots ?? ["src"]) {
-	const srcRoot = join(base, srcName);
-	for (const file of walk(srcRoot)) {
-		const rel = relative(srcRoot, file).replaceAll("\\", "/");
-		const parts = rel.split("/");
-		const srcLayer = layerOf(parts.slice(0, -1), layerSet);
-		if (!srcLayer) continue;
-		scanned += 1;
-		const allowed = new Set([...(layers[srcLayer] ?? []), srcLayer]);
-		const content = readFileSync(file, "utf8");
-		const lines = content.split("\n");
-		for (let idx = 0; idx < lines.length; idx += 1) {
-			const line = lines[idx];
-			IMPORT_RE.lastIndex = 0;
-			let match;
-			while ((match = IMPORT_RE.exec(line)) !== null) {
-				const spec = match[1] || match[2];
-				if (!spec) continue;
-				let targetLayer = null;
-				if (spec.startsWith(".")) {
-					const resolvedTarget = resolve(dirname(file), spec);
-					const targetRel = relative(srcRoot, resolvedTarget).replaceAll("\\", "/");
-					if (!targetRel.startsWith("..")) {
-						targetLayer = layerOf(targetRel.split("/"), layerSet);
-					}
-				} else if (spec.startsWith("@/")) {
-					targetLayer = layerOf(spec.slice(2).split("/"), layerSet);
-				}
-				if (targetLayer && !allowed.has(targetLayer)) {
-					violations.push(
-						`${relative(ROOT, file)}:${idx + 1}: layer '${srcLayer}' must not import layer '${targetLayer}' (via '${spec}'). Allowed: ${[...allowed].sort().join(", ")}`,
-					);
-				}
-			}
-		}
-	}
+const modules = cfg.modules?.length ? cfg.modules : [cfg];
+const allViolations = [];
+let totalScanned = 0;
+let totalStale = 0;
+for (const mod of modules) {
+	const res = checkModule(mod);
+	allViolations.push(...res.violations);
+	totalScanned += res.scanned;
+	totalStale += res.staleCount;
 }
 
-if (violations.length > 0) {
-	for (const v of violations) process.stderr.write(`ARCH_VIOLATION: ${v}\n`);
+if (allViolations.length > 0) {
+	for (const v of allViolations) process.stderr.write(`ARCH_VIOLATION: ${v}\n`);
 	process.exit(1);
 }
-process.stdout.write(`check-architecture-ts: OK (${scanned} layered file(s) scanned)\n`);
+const staleNote = totalStale > 0 ? ` (${totalStale} resolved baseline item(s) can be pruned via sync)` : "";
+process.stdout.write(`check-architecture-ts: OK (${totalScanned} layered file(s) scanned)${staleNote}\n`);

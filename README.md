@@ -80,6 +80,23 @@ repo-harness github /path/to/my-app --dry-run
 repo-harness github /path/to/my-app
 ```
 
+### 4. 仓库演进后的增量同步（`sync`）
+
+当仓库陆续长出新服务/子包（如新增 `cli/go.mod`、`worker/pyproject.toml`、`contracts/openapi.yaml`）或插件发新版时：
+
+```sh
+# 1. 只读预览：扫描真实模块、契约、循环/越界依赖、受管文件升级与远端 Ruleset 漂移
+repo-harness sync /path/to/my-app --dry-run --check-github
+
+# 2. 安全增量落地（保留手工定制的 owner、customEdges 与本地改过的受管文件）
+repo-harness sync /path/to/my-app --apply [--upgrade] [--ratchet-baseline] [--fix-github]
+
+# 3. CI 零漂移门禁（有未登记模块、漂移或架构违规时退出非零）
+repo-harness sync /path/to/my-app --check
+```
+
+`sync --dry-run` 也可以直接对**尚未初始化的老仓库**只读运行，输出模块拓扑、契约发现、依赖图与 onboarding 建议命令，零副作用。
+
 ---
 
 ## 并行多 Agent 日常用法
@@ -120,4 +137,4 @@ wt_fe=$(.agents/skills/git-workflow/scripts/new-worktree feat/102-frontend)
 npm run check
 ```
 
-规划中的 `repo-harness sync`（面向已成长仓库的增量同步与升级）见 [ROADMAP.md](ROADMAP.md)。
+完整版本演进与后续规划见 [ROADMAP.md](ROADMAP.md)。

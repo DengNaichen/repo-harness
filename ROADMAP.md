@@ -14,27 +14,17 @@
 
 ---
 
-## Phase 2 — `repo-harness sync`（下一里程碑）
+## Phase 2 — `repo-harness sync`（已交付 · v0.2.0）
 
-空仓库在 Day 0 还没有真实模块与契约产物；随着业务迭代，目录结构、契约文件和分层规则会持续长出来。`sync` 解决 **Day N 防漂移与平滑升级**：
+面向已成长仓库的 Day N 防漂移对账与平滑升级，包含确定性 CLI（`repo-harness sync`）与配套 Skill（`skills/repo-sync/SKILL.md`）：
 
-### 1. 目录与所有权发现（Ownership Sync）
-- 扫描仓库真实顶层模块（新出现的 `go.mod`、`pyproject.toml`、`package.json`、`services/*`、`packages/*`）并与 `.agents/ownership.json` 对账。
-- 交互或 `--apply` 模式补齐新增 domain，重新渲染 `.github/CODEOWNERS`，保留用户手工指定的额外 owner 与豁免。
-
-### 2. 共享契约与跨端漂移门禁生成（Contract Sync）
-- 自动识别常见契约事实源：OpenAPI（`openapi.json`/`openapi.yaml`）、Protobuf（`*.proto`）、JSON Schema、`packages/shared-types`。
-- 将发现的契约路径注册进 `.agents/ownership.json` 的 `contracts` 只读区，并按栈生成对应的 CI 契约漂移校验步骤（例如 Backend OpenAPI → Frontend generated client `diff` 校验）。
-
-### 3. CI 路由与架构边界增量同步
-- 根据真实新增目录刷新 `scripts/ci-changes.py` 的路径映射，避免新目录落入保守全量兜底拖慢 CI。
-- 扫描真实包/目录结构，提示并增量补充 `.agents/arch-rules.json` 的分层依赖表，不覆盖用户已定制的自定义规则。
-
-### 4. 托管脚手架就地升级（Harness Upgrade）
-- 当 `repo-harness` 发布新版本时，`repo-harness sync --upgrade` 对比目标仓 `.agents/harness.json` 版本号与 `# repo-harness:managed` 标记，安全升级托管脚本与 hooks，对用户修改过的文件输出结构化 diff 而不静默覆盖。
-
-### 5. `skills/repo-sync/SKILL.md`
-- 提供配套的 `/repo-harness:repo-sync` Skill，让 Agent 在新增模块、拆分服务或调整契约后一键对齐所有护栏。
+- **多模块拓扑自动发现**：扫描仓库内所有 `go.mod`、`pyproject.toml`、`package.json`，支持同语言多模块（`modules[]`），同步更新 `ci-changes.py`、`ci.yml`、`setup-worktree` 与 `worktree-runtime.mjs`。
+- **所有权增量对账与悬空检测**：将新增模块增量合入 `.agents/ownership.json` 并重渲染 `.github/CODEOWNERS`，保留用户自定义 owner 与路径，标记悬空目录。
+- **共享契约发现与跨端漂移联动**：识别 `contracts/**`、`openapi.*`、`*.proto`、`orval.config.*` / `check:api`，自动补充只读契约路径、跨模块 CI 联动边（保留用户 `customEdges`）与前端契约漂移步骤。
+- **架构依赖图 + 棘轮基线（Ratchet）**：分析三栈真实依赖图、用 Tarjan 算法检出循环依赖，支持 `allowlist` 与 `--ratchet-baseline`（冻结存量违规、拦截任何新增违规、自动收缩已修复项）。
+- **受管脚本校验和升级（`--upgrade`）**：通过 `.agents/harness.json` 中的 `managedChecksums` 安全升级未改动的受管脚本，对本地改过的文件报告 `conflict` 而不静默覆盖。
+- **远端 GitHub 漂移对账（`--check-github` / `--fix-github`）**：比对远端 Ruleset 与标准标签并支持一键对齐。
+- **未初始化老仓只读诊断**：对任意现有仓库运行 `sync --dry-run` 输出模块、契约、依赖图和推荐初始化命令。
 
 ---
 

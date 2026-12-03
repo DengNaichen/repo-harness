@@ -370,49 +370,84 @@ try {
 }
 
 export function renderArchRulesJson(config) {
+	const modules = config.modules ?? config.stacks.map((s) => ({ id: s, stack: s, dir: config.stackDirs[s] ?? "." }));
 	const rules = {
 		_managedBy: "repo-harness",
-		schemaVersion: 1,
-		note: "Declarative dependency layering rules. Update layers as modules grow; forbidden imports fail CI.",
+		schemaVersion: 2,
+		note: "Declarative dependency layering, allowlist, and baseline ratchet rules. New violations fail CI.",
 		stacks: {},
 	};
 	for (const stack of config.stacks) {
-		const dir = config.stackDirs[stack];
+		const stackMods = modules.filter((m) => m.stack === stack);
+		const firstDir = stackMods[0]?.dir ?? config.stackDirs[stack] ?? ".";
 		if (stack === "python") {
+			const defaultLayers = {
+				core: [],
+				domain: ["core"],
+				storage: ["core", "domain"],
+				runtime: ["core", "domain", "storage"],
+				transport: ["core", "domain", "storage", "runtime"],
+			};
 			rules.stacks.python = {
-				dir,
+				dir: firstDir,
 				sourceRoots: ["src"],
-				layers: {
-					core: [],
-					domain: ["core"],
-					storage: ["core", "domain"],
-					runtime: ["core", "domain", "storage"],
-					transport: ["core", "domain", "storage", "runtime"],
-				},
+				layers: defaultLayers,
+				allowlist: {},
+				baseline: [],
+				modules: stackMods.map((m) => ({
+					id: m.id,
+					dir: m.dir,
+					sourceRoots: ["src"],
+					layers: defaultLayers,
+					allowlist: {},
+					baseline: [],
+				})),
 			};
 		} else if (stack === "ts") {
+			const defaultLayers = {
+				shared: [],
+				core: ["shared"],
+				domain: ["shared", "core"],
+				features: ["shared", "core", "domain"],
+				app: ["shared", "core", "domain", "features"],
+			};
 			rules.stacks.ts = {
-				dir,
+				dir: firstDir,
 				sourceRoots: ["src"],
-				layers: {
-					shared: [],
-					core: ["shared"],
-					domain: ["shared", "core"],
-					features: ["shared", "core", "domain"],
-					app: ["shared", "core", "domain", "features"],
-				},
+				layers: defaultLayers,
+				allowlist: {},
+				baseline: [],
+				modules: stackMods.map((m) => ({
+					id: m.id,
+					dir: m.dir,
+					sourceRoots: ["src"],
+					layers: defaultLayers,
+					allowlist: {},
+					baseline: [],
+				})),
 			};
 		} else if (stack === "go") {
+			const defaultLayers = {
+				core: [],
+				domain: ["core"],
+				storage: ["core", "domain"],
+				runtime: ["core", "domain", "storage"],
+				transport: ["core", "domain", "storage", "runtime"],
+			};
 			rules.stacks.go = {
-				dir,
+				dir: firstDir,
 				internalPrefix: "internal",
-				layers: {
-					core: [],
-					domain: ["core"],
-					storage: ["core", "domain"],
-					runtime: ["core", "domain", "storage"],
-					transport: ["core", "domain", "storage", "runtime"],
-				},
+				layers: defaultLayers,
+				allowlist: {},
+				baseline: [],
+				modules: stackMods.map((m) => ({
+					id: m.id,
+					dir: m.dir,
+					internalPrefix: "internal",
+					layers: defaultLayers,
+					allowlist: {},
+					baseline: [],
+				})),
 			};
 		}
 	}
@@ -422,7 +457,7 @@ export function renderArchRulesJson(config) {
 export function renderArchCheckPython() {
 	return `#!/usr/bin/env python3
 # repo-harness:managed
-"""Static Python AST architecture layer boundary checker driven by .agents/arch-rules.json."""
+"""Static Python AST architecture layer/allowlist checker with baseline ratchet."""
 import ast
 import json
 from pathlib import Path
@@ -439,17 +474,14 @@ def layer_of(rel_parts: tuple[str, ...], layers: set[str]) -> str | None:
     return None
 
 
-def main() -> int:
-    rules = json.loads(RULES_PATH.read_text(encoding="utf-8"))
-    cfg = rules.get("stacks", {}).get("python")
-    if not cfg:
-        print("check-architecture-py: no python rules configured; skipping")
-        return 0
-
+def check_module(cfg: dict) -> tuple[list[str], int, set[str]]:
     base = ROOT if cfg["dir"] == "." else ROOT / cfg["dir"]
     layers: dict[str, list[str]] = cfg.get("layers", {})
-    layer_names = set(layers.keys())
+    allowlist: dict[str, list[str]] = cfg.get("allowlist", {})
+    baseline: set[str] = set(cfg.get("baseline", []))
+    layer_names = set(layers.keys()) | set(allowlist.keys())
     violations: list[str] = []
+    seen_baseline: set[str] = set()
     scanned = 0
 
     for src_root_name in cfg.get("sourceRoots", ["src"]):
@@ -462,11 +494,13 @@ def main() -> int:
             if not src_layer:
                 continue
             scanned += 1
-            allowed = set(layers[src_layer]) | {src_layer}
+            allowed_src = allowlist.get(src_layer, layers.get(src_layer, []))
+            allowed = set(allowed_src) | {src_layer}
+            repo_rel = py_file.relative_to(ROOT).as_posix()
             try:
                 tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
             except SyntaxError as exc:
-                violations.append(f"{py_file.relative_to(ROOT)}:{exc.lineno}: SyntaxError: {exc.msg}")
+                violations.append(f"{repo_rel}:{exc.lineno}: SyntaxError: {exc.msg}")
                 continue
             for node in ast.walk(tree):
                 imported_modules: list[tuple[int, str]] = []
@@ -478,15 +512,40 @@ def main() -> int:
                 for lineno, mod in imported_modules:
                     target_layer = layer_of(tuple(mod.split(".")), layer_names)
                     if target_layer and target_layer not in allowed:
+                        edge_key = f"{repo_rel}:{src_layer}->{target_layer}"
+                        if edge_key in baseline:
+                            seen_baseline.add(edge_key)
+                            continue
                         violations.append(
-                            f"{py_file.relative_to(ROOT)}:{lineno}: layer '{src_layer}' must not import layer '{target_layer}' (via '{mod}'). Allowed: {sorted(allowed)}"
+                            f"{repo_rel}:{lineno}: layer '{src_layer}' must not import layer '{target_layer}' (via '{mod}'). Allowed: {sorted(allowed)}"
                         )
+    stale_baseline = baseline - seen_baseline
+    return violations, scanned, stale_baseline
 
-    if violations:
-        for item in violations:
+
+def main() -> int:
+    rules = json.loads(RULES_PATH.read_text(encoding="utf-8"))
+    cfg = rules.get("stacks", {}).get("python")
+    if not cfg:
+        print("check-architecture-py: no python rules configured; skipping")
+        return 0
+
+    modules = cfg.get("modules") or [cfg]
+    all_violations: list[str] = []
+    total_scanned = 0
+    total_stale = 0
+    for mod in modules:
+        v, scanned, stale = check_module(mod)
+        all_violations.extend(v)
+        total_scanned += scanned
+        total_stale += len(stale)
+
+    if all_violations:
+        for item in all_violations:
             print(f"ARCH_VIOLATION: {item}", file=sys.stderr)
         return 1
-    print(f"check-architecture-py: OK ({scanned} layered file(s) scanned)")
+    stale_note = f" ({total_stale} resolved baseline item(s) can be pruned via sync)" if total_stale else ""
+    print(f"check-architecture-py: OK ({total_scanned} layered file(s) scanned){stale_note}")
     return 0
 
 
@@ -499,7 +558,7 @@ export function renderArchCheckTs() {
 	return `#!/usr/bin/env node
 // repo-harness:managed
 /**
- * Static TypeScript/JavaScript import layer boundary checker driven by .agents/arch-rules.json.
+ * Static TypeScript/JavaScript import layer/allowlist checker with baseline ratchet.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
@@ -528,6 +587,62 @@ function layerOf(relParts, layerSet) {
 	return null;
 }
 
+function checkModule(cfg) {
+	const base = cfg.dir === "." ? ROOT : join(ROOT, cfg.dir);
+	const layers = cfg.layers ?? {};
+	const allowlist = cfg.allowlist ?? {};
+	const baseline = new Set(cfg.baseline ?? []);
+	const seenBaseline = new Set();
+	const layerSet = new Set([...Object.keys(layers), ...Object.keys(allowlist)]);
+	const violations = [];
+	let scanned = 0;
+
+	for (const srcName of cfg.sourceRoots ?? ["src"]) {
+		const srcRoot = join(base, srcName);
+		for (const file of walk(srcRoot)) {
+			const rel = relative(srcRoot, file).replaceAll("\\\\", "/");
+			const parts = rel.split("/");
+			const srcLayer = layerOf(parts.slice(0, -1), layerSet);
+			if (!srcLayer) continue;
+			scanned += 1;
+			const allowedSrc = allowlist[srcLayer] ?? layers[srcLayer] ?? [];
+			const allowed = new Set([...allowedSrc, srcLayer]);
+			const repoRel = relative(ROOT, file).replaceAll("\\\\", "/");
+			const lines = readFileSync(file, "utf8").split("\\n");
+			for (let idx = 0; idx < lines.length; idx += 1) {
+				const line = lines[idx];
+				IMPORT_RE.lastIndex = 0;
+				let match;
+				while ((match = IMPORT_RE.exec(line)) !== null) {
+					const spec = match[1] || match[2];
+					if (!spec) continue;
+					let targetLayer = null;
+					if (spec.startsWith(".")) {
+						const resolvedTarget = resolve(dirname(file), spec);
+						const targetRel = relative(srcRoot, resolvedTarget).replaceAll("\\\\", "/");
+						if (!targetRel.startsWith("..")) {
+							targetLayer = layerOf(targetRel.split("/"), layerSet);
+						}
+					} else if (spec.startsWith("@/")) {
+						targetLayer = layerOf(spec.slice(2).split("/"), layerSet);
+					}
+					if (targetLayer && !allowed.has(targetLayer)) {
+						const edgeKey = \`\${repoRel}:\${srcLayer}->\${targetLayer}\`;
+						if (baseline.has(edgeKey)) {
+							seenBaseline.add(edgeKey);
+							continue;
+						}
+						violations.push(
+							\`\${repoRel}:\${idx + 1}: layer '\${srcLayer}' must not import layer '\${targetLayer}' (via '\${spec}'). Allowed: \${[...allowed].sort().join(", ")}\`,
+						);
+					}
+				}
+			}
+		}
+	}
+	return { violations, scanned, staleCount: baseline.size - seenBaseline.size };
+}
+
 const rules = JSON.parse(readFileSync(RULES_PATH, "utf8"));
 const cfg = rules.stacks?.ts;
 if (!cfg) {
@@ -535,62 +650,30 @@ if (!cfg) {
 	process.exit(0);
 }
 
-const base = cfg.dir === "." ? ROOT : join(ROOT, cfg.dir);
-const layers = cfg.layers ?? {};
-const layerSet = new Set(Object.keys(layers));
-const violations = [];
-let scanned = 0;
-
-for (const srcName of cfg.sourceRoots ?? ["src"]) {
-	const srcRoot = join(base, srcName);
-	for (const file of walk(srcRoot)) {
-		const rel = relative(srcRoot, file).replaceAll("\\\\", "/");
-		const parts = rel.split("/");
-		const srcLayer = layerOf(parts.slice(0, -1), layerSet);
-		if (!srcLayer) continue;
-		scanned += 1;
-		const allowed = new Set([...(layers[srcLayer] ?? []), srcLayer]);
-		const content = readFileSync(file, "utf8");
-		const lines = content.split("\\n");
-		for (let idx = 0; idx < lines.length; idx += 1) {
-			const line = lines[idx];
-			IMPORT_RE.lastIndex = 0;
-			let match;
-			while ((match = IMPORT_RE.exec(line)) !== null) {
-				const spec = match[1] || match[2];
-				if (!spec) continue;
-				let targetLayer = null;
-				if (spec.startsWith(".")) {
-					const resolvedTarget = resolve(dirname(file), spec);
-					const targetRel = relative(srcRoot, resolvedTarget).replaceAll("\\\\", "/");
-					if (!targetRel.startsWith("..")) {
-						targetLayer = layerOf(targetRel.split("/"), layerSet);
-					}
-				} else if (spec.startsWith("@/")) {
-					targetLayer = layerOf(spec.slice(2).split("/"), layerSet);
-				}
-				if (targetLayer && !allowed.has(targetLayer)) {
-					violations.push(
-						\`\${relative(ROOT, file)}:\${idx + 1}: layer '\${srcLayer}' must not import layer '\${targetLayer}' (via '\${spec}'). Allowed: \${[...allowed].sort().join(", ")}\`,
-					);
-				}
-			}
-		}
-	}
+const modules = cfg.modules?.length ? cfg.modules : [cfg];
+const allViolations = [];
+let totalScanned = 0;
+let totalStale = 0;
+for (const mod of modules) {
+	const res = checkModule(mod);
+	allViolations.push(...res.violations);
+	totalScanned += res.scanned;
+	totalStale += res.staleCount;
 }
 
-if (violations.length > 0) {
-	for (const v of violations) process.stderr.write(\`ARCH_VIOLATION: \${v}\\n\`);
+if (allViolations.length > 0) {
+	for (const v of allViolations) process.stderr.write(\`ARCH_VIOLATION: \${v}\\n\`);
 	process.exit(1);
 }
-process.stdout.write(\`check-architecture-ts: OK (\${scanned} layered file(s) scanned)\\n\`);
+const staleNote = totalStale > 0 ? \` (\${totalStale} resolved baseline item(s) can be pruned via sync)\` : "";
+process.stdout.write(\`check-architecture-ts: OK (\${totalScanned} layered file(s) scanned)\${staleNote}\\n\`);
 `;
 }
 
 export function renderArchCheckGo() {
 	return `#!/usr/bin/env python3
 # repo-harness:managed
-"""Static Go package dependency layer checker using 'go list -json' and .agents/arch-rules.json."""
+"""Static Go package dependency layer/allowlist checker with baseline ratchet."""
 import json
 from pathlib import Path
 import subprocess
@@ -624,35 +707,30 @@ def extract_layer(import_path: str, module_path: str, internal_prefix: str, laye
     return rest[0] if rest and rest[0] in layer_names else None
 
 
-def main() -> int:
-    rules = json.loads(RULES_PATH.read_text(encoding="utf-8"))
-    cfg = rules.get("stacks", {}).get("go")
-    if not cfg:
-        print("check-architecture-go: no go rules configured; skipping")
-        return 0
-
+def check_module(cfg: dict) -> tuple[list[str], int, int, int]:
     base = ROOT if cfg["dir"] == "." else ROOT / cfg["dir"]
     go_mod = base / "go.mod"
     if not go_mod.exists():
-        print(f"check-architecture-go: no {go_mod.relative_to(ROOT)} yet; skipping")
-        return 0
+        return [], 0, 0, 0
 
     mod_proc = subprocess.run(["go", "list", "-m"], cwd=base, capture_output=True, text=True, check=False)
     if mod_proc.returncode != 0:
-        print(f"check-architecture-go: 'go list -m' failed: {mod_proc.stderr.strip()}", file=sys.stderr)
-        return 2
+        print(f"check-architecture-go: 'go list -m' failed in {cfg['dir']}: {mod_proc.stderr.strip()}", file=sys.stderr)
+        return [], 0, 0, 2
     module_path = mod_proc.stdout.strip()
 
     proc = subprocess.run(["go", "list", "-json", "./..."], cwd=base, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         if "matched no packages" in proc.stderr:
-            print("check-architecture-go: OK (0 packages)")
-            return 0
-        print(f"check-architecture-go: 'go list -json ./...' failed: {proc.stderr.strip()}", file=sys.stderr)
-        return 2
+            return [], 0, 0, 0
+        print(f"check-architecture-go: 'go list -json ./...' failed in {cfg['dir']}: {proc.stderr.strip()}", file=sys.stderr)
+        return [], 0, 0, 2
 
     layers: dict[str, list[str]] = cfg.get("layers", {})
-    layer_names = set(layers.keys())
+    allowlist: dict[str, list[str]] = cfg.get("allowlist", {})
+    baseline: set[str] = set(cfg.get("baseline", []))
+    seen_baseline: set[str] = set()
+    layer_names = set(layers.keys()) | set(allowlist.keys())
     internal_prefix = cfg.get("internalPrefix", "internal")
     violations: list[str] = []
     scanned = 0
@@ -663,19 +741,46 @@ def main() -> int:
         if not src_layer:
             continue
         scanned += 1
-        allowed = set(layers[src_layer]) | {src_layer}
+        allowed_src = allowlist.get(src_layer, layers.get(src_layer, []))
+        allowed = set(allowed_src) | {src_layer}
         for dep in pkg.get("Imports", []):
             dep_layer = extract_layer(dep, module_path, internal_prefix, layer_names)
             if dep_layer and dep_layer not in allowed:
+                edge_key = f"{imp_path}:{src_layer}->{dep_layer}"
+                if edge_key in baseline:
+                    seen_baseline.add(edge_key)
+                    continue
                 violations.append(
                     f"{imp_path}: layer '{src_layer}' must not import layer '{dep_layer}' (via '{dep}'). Allowed: {sorted(allowed)}"
                 )
+    return violations, scanned, len(baseline - seen_baseline), 0
 
-    if violations:
-        for item in violations:
+
+def main() -> int:
+    rules = json.loads(RULES_PATH.read_text(encoding="utf-8"))
+    cfg = rules.get("stacks", {}).get("go")
+    if not cfg:
+        print("check-architecture-go: no go rules configured; skipping")
+        return 0
+
+    modules = cfg.get("modules") or [cfg]
+    all_violations: list[str] = []
+    total_scanned = 0
+    total_stale = 0
+    for mod in modules:
+        v, scanned, stale, code = check_module(mod)
+        if code != 0:
+            return code
+        all_violations.extend(v)
+        total_scanned += scanned
+        total_stale += stale
+
+    if all_violations:
+        for item in all_violations:
             print(f"ARCH_VIOLATION: {item}", file=sys.stderr)
         return 1
-    print(f"check-architecture-go: OK ({scanned} layered package(s) scanned)")
+    stale_note = f" ({total_stale} resolved baseline item(s) can be pruned via sync)" if total_stale else ""
+    print(f"check-architecture-go: OK ({total_scanned} layered package(s) scanned){stale_note}")
     return 0
 
 
